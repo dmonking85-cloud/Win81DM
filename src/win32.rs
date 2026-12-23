@@ -290,7 +290,7 @@ fn chrome_manifest_path() -> std::path::PathBuf {
 /// Registers the Win81DM Chrome Native Messaging Host manifest under HKCU (no admin required).
 pub fn register_chrome_native_host(extension_id: &str) -> Result<std::path::PathBuf, String> {
     use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_SZ,
+        RegCloseKey, RegCreateKeyW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, REG_SZ,
     };
 
     let exe_dir = std::env::current_exe()
@@ -319,17 +319,7 @@ pub fn register_chrome_native_host(extension_id: &str) -> Result<std::path::Path
     let mut hkey: HKEY = 0;
 
     unsafe {
-        let status = RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            subkey_w.as_ptr(),
-            0,
-            std::ptr::null(),
-            0,
-            KEY_WRITE,
-            std::ptr::null(),
-            &mut hkey,
-            std::ptr::null_mut(),
-        );
+        let status = RegCreateKeyW(HKEY_CURRENT_USER, subkey_w.as_ptr(), &mut hkey);
         if status != 0 {
             return Err(format!("Failed to create Chrome registry key (error {})", status));
         }
