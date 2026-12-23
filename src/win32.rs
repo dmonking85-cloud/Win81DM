@@ -239,7 +239,8 @@ pub fn read_clipboard_text() -> Option<String> {
         }
         let handle = GetClipboardData(CF_UNICODETEXT);
         let result = if handle != 0 {
-            let ptr = GlobalLock(handle) as *const u16;
+            let hglobal = handle as *mut std::ffi::c_void;
+            let ptr = GlobalLock(hglobal) as *const u16;
             if !ptr.is_null() {
                 let mut len = 0usize;
                 // Cap read to 8192 UTF-16 code units for safety
@@ -248,7 +249,7 @@ pub fn read_clipboard_text() -> Option<String> {
                 }
                 let slice = std::slice::from_raw_parts(ptr, len);
                 let text = String::from_utf16_lossy(slice);
-                GlobalUnlock(handle);
+                GlobalUnlock(hglobal);
                 Some(text)
             } else {
                 None
