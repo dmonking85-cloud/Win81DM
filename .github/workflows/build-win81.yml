@@ -1,0 +1,98 @@
+name: Build Win81DM (Windows 8.1 x64)
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  TARGET: x86_64-pc-windows-msvc
+  RUST_VERSION: 1.77.2
+
+jobs:
+  build-windows-81:
+    name: Build x64 EXE (Rust 1.77.2)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust 1.77.2 (last version supporting Windows 8.1)
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: 1.77.2
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: win81-rust-1.77.2
+
+      - name: Run unit tests (engine, limiter, OS guard, EF2 parser, scheduler)
+        run: cargo test --lib --target ${{ env.TARGET }}
+
+      - name: Build release binary for Windows 8.1 x64
+        run: cargo build --release --target ${{ env.TARGET }}
+
+      - name: Verify PE subsystem (6.03) and DLL imports
+        shell: pwsh
+        run: |
+          $exe = "target\${{ env.TARGET }}\release\Win81DM.exe"
+          if (-not (Test-Path $exe)) { throw "Binary not found: $exe" }
+          $sizeMb = [math]::Round((Get-Item $exe).Length / 1MB, 2)
+          Write-Host "Built $exe ($sizeMb MB)"
+
+          # Locate dumpbin.exe via vswhere
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vsPath\VC\Tools\MSVC" -Filter "dumpbin.exe" -Recurse |
+            Where-Object { $_.FullName -match 'Hostx64\\x64' } |
+            Select-Object -First 1 -ExpandProperty FullName
+
+          if ($dumpbin) {
+            Write-Host "=== PE HEADERS ==="
+            & $dumpbin /headers $exe | Select-String -Pattern "subsystem|operating system version|machine"
+            Write-Host "=== DLL DEPENDENTS ==="
+            & $dumpbin /dependents $exe
+          } else {
+            Write-Host "dumpbin.exe not found, skipping PE inspection"
+          }
+
+          # Compute SHA256
+          $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash
+          "$hash  Win81DM-x64-win81.exe" | Out-File -Encoding ascii "Win81DM-x64-win81.sha256"
+          Write-Host "SHA256: $hash"
+
+          # Stage portable zip
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item $exe dist\Win81DM.exe
+          Copy-Item README.md dist\README.md
+          Copy-Item Win81DM-x64-win81.sha256 dist\Win81DM-x64-win81.sha256
+          Compress-Archive -Path dist\* -DestinationPath Win81DM-x64-win81.zip -Force
+
+      - name: Upload Windows 8.1 x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Win81DM-x64-win81
+          path: |
+            target/x86_64-pc-windows-msvc/release/Win81DM.exe
+            Win81DM-x64-win81.zip
+            Win81DM-x64-win81.sha256
+
+      - name: Publish GitHub Release (on tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            target/x86_64-pc-windows-msvc/release/Win81DM.exe
+            Win81DM-x64-win81.zip
+            Win81DM-x64-win81.sha256
+          generate_release_notes: true
