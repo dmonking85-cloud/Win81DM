@@ -11,6 +11,7 @@
   - Any other OS (Windows 7, Windows 8.0, Server 2012 R2, Windows 10, Windows 11) displays a native Win32 error dialog and exits immediately with code `1`.
 - **Rust Toolchain `1.77.2`**: Pinned via `rust-toolchain.toml` — the final official Rust release supporting Windows 8.1.
 - **PE Subsystem `6.03` + Windows 8.1 Manifest**: Built with `/SUBSYSTEM:WINDOWS,6.03` and an embedded manifest declaring only the Windows 8.1 `supportedOS` GUID (`{1f676c76-80e1-4239-95bb-83d0f6d0da78}`) and per-monitor DPI awareness.
+- **Static CRT (`+crt-static`)**: Links the C runtime statically so `Win81DM.exe` runs standalone on fresh Windows 8.1 installs without requiring VC++ Redistributable or KB2999226.
 - **Modern HTTPS Without Outdated OS Schannel**: Uses `reqwest` with `rustls-tls-webpki-roots` (Mozilla bundled root certificates) so TLS 1.2 / 1.3 HTTPS downloads work reliably on Windows 8.1 even without updated system root stores.
 
 ## Features

@@ -1,0 +1,4 @@
+[target.x86_64-pc-windows-msvc]
+# Statically link the C runtime (VC++ / UCRT) so Win81DM.exe runs standalone
+# on fresh Windows 8.1 installs without needing VC++ Redistributable or KB2999226.
+rustflags = ["-C", "target-feature=+crt-static"]
