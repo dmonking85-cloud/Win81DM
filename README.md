@@ -28,6 +28,28 @@
 - **Native Win32 System Tray Icon**: Minimize/close to tray with balloon completion notifications and quick menu (`Shell_NotifyIconW`).
 - **Import Lists & IDM `.ef2`**: Paste URL lists or load `.ef2` export files with `referer`, `cookie`, and `user-agent` header preservation.
 - **Categories & Subfolders**: Automatic categorization into Compressed, Documents, Music, Programs, Video, and General.
+- **Chrome Browser Auto-Capture (`extension/` + `win81dm-nmh.exe`)**: Manifest V3 extension compatible with **Chrome 109+** (final Chrome release for Windows 8.1), bound to `Win81DM.exe` via a console-subsystem Native Messaging Host and token-authenticated localhost IPC.
+- **Online Video & Audio Grabber (`yt-dlp`, non-DRM only)**: Probe and download non-DRM videos/audio from YouTube and supported web players with live progress and optional `ffmpeg` merging/MP3 extraction.
+
+> **DRM & Copyright Policy**: `Win81DM` strictly refuses to bypass DRM (Widevine, PlayReady, FairPlay), defeat paywalls/copy protection, extract decryption keys, or download encrypted copyrighted content.
+
+## Chrome Browser Integration Setup (Windows 8.1)
+
+1. Extract `Win81DM-x64-win81.zip` so `Win81DM.exe`, `win81dm-nmh.exe`, and `extension\` are in the same folder.
+2. Open Chrome (`109+`) → go to `chrome://extensions` → enable **Developer mode** → click **Load unpacked** → select the `extension` folder.
+3. Copy the **32-letter Extension ID** shown under the **Win81DM Browser Integration** card.
+4. Launch `Win81DM.exe` → click **Options** → paste the Extension ID under **Chrome Browser Integration** → click **Register Chrome Host** (registers under `HKCU\SOFTWARE\Google\Chrome\NativeMessagingHosts\com.win81dm.bridge`, no admin needed).
+5. Reload the extension or click its toolbar icon — status will show **Connected**.
+
+## Setting Up `yt-dlp` on Windows 8.1
+
+Because recent standalone `yt-dlp.exe` builds require Windows 10+, the recommended way on Windows 8.1 is via **Python 3.11** (which supports Windows 8.1 natively):
+
+```powershell
+python -m pip install -U "yt-dlp[default]"
+```
+
+`Win81DM` auto-detects `yt-dlp.exe` (in its folder or `PATH`), `python -m yt_dlp`, and optional `ffmpeg.exe`. You can also set custom paths in **Options**.
 
 ## Building & Downloading
 

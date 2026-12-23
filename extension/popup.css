@@ -1,0 +1,153 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  width: 340px;
+  margin: 0;
+  padding: 12px;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 13px;
+  background: #14171e;
+  color: #e6ebf5;
+}
+.header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+}
+h1 {
+  margin: 0;
+  font-size: 17px;
+  color: #3898ff;
+}
+.subtitle {
+  font-size: 11px;
+  color: #94a0b5;
+}
+h2 {
+  margin: 0 0 6px 0;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #94a0b5;
+}
+.badge {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 10px;
+  font-weight: 600;
+}
+.badge.online {
+  background: rgba(64, 201, 128, 0.2);
+  color: #40c980;
+}
+.badge.offline {
+  background: rgba(235, 87, 87, 0.2);
+  color: #eb5757;
+}
+.section {
+  background: #1c212c;
+  border: 1px solid #2b3242;
+  border-radius: 6px;
+  padding: 9px;
+  margin-bottom: 8px;
+}
+.toggle-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+button {
+  width: 100%;
+  border: none;
+  border-radius: 4px;
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+button.primary {
+  background: #3898ff;
+  color: #fff;
+}
+button.primary:hover {
+  background: #2b86e6;
+}
+button.secondary {
+  background: #2a3140;
+  color: #e6ebf5;
+  margin-top: 6px;
+}
+button.secondary:hover {
+  background: #353e52;
+}
+.media-list {
+  max-height: 150px;
+  overflow-y: auto;
+}
+.media-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px solid #2b3242;
+}
+.media-item:last-child {
+  border-bottom: none;
+}
+.media-meta {
+  min-width: 0;
+  flex: 1;
+}
+.media-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+.media-sub {
+  font-size: 10px;
+  color: #94a0b5;
+}
+.dl-btn {
+  width: auto;
+  padding: 4px 8px;
+  font-size: 11px;
+  background: #2c7be5;
+  color: #fff;
+}
+.empty {
+  color: #7b879e;
+  font-size: 11px;
+  text-align: center;
+  padding: 8px 0;
+}
+.small-label {
+  display: block;
+  font-size: 11px;
+  color: #94a0b5;
+  margin-bottom: 4px;
+}
+input[type="text"] {
+  width: 100%;
+  padding: 6px 8px;
+  background: #14171e;
+  border: 1px solid #2f384a;
+  border-radius: 4px;
+  color: #e6ebf5;
+  font-size: 12px;
+}
+.status-msg {
+  font-size: 11px;
+  margin-top: 5px;
+  color: #94a0b5;
+  min-height: 14px;
+}
+.footer {
+  font-size: 10px;
+  color: #7b879e;
+  text-align: center;
+  margin-top: 4px;
+}

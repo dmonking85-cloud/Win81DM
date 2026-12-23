@@ -4,20 +4,26 @@ mod theme;
 
 use crate::ui::dialogs::{
     draw_about_dialog, draw_add_url_dialog, draw_clipboard_prompt, draw_import_dialog,
-    draw_queues_dialog, draw_settings_dialog, format_opt_size, AddUrlDialog, AddUrlResult,
-    ClipboardPromptAction, ImportDialog, QueueDialogAction,
+    draw_media_grabber_dialog, draw_queues_dialog, draw_settings_dialog, format_opt_size,
+    AddUrlDialog, AddUrlResult, ClipboardPromptAction, ImportDialog, MediaGrabberAction,
+    MediaGrabberDialog, QueueDialogAction, SettingsAction,
 };
 use crate::ui::progress_window::{draw_progress_window, ProgressAction};
 use crate::win32::{self, TrayCommand, TrayHandle};
 use chrono::Utc;
-use egui::{Color32, RichText, ViewportCommand};
+use egui::{RichText, ViewportCommand};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::{self as tokio_mpsc, UnboundedReceiver};
 use uuid::Uuid;
 use win81dm_core::config::PersistedState;
 use win81dm_core::engine::{DownloadEngine, EngineEvent, ProbeResult};
+use win81dm_core::ipc::BrowserRequest;
+use win81dm_core::media::{self, MediaEvent, MediaInfo};
 use win81dm_core::model::{
     format_duration, format_speed, infer_filename_from_url, is_clipboard_download_url,
     sanitize_filename, Category, DownloadItem, DownloadStatus, SegmentStateDefault, SidebarFilter,
@@ -29,6 +35,7 @@ pub struct Win81DmApp {
     state: PersistedState,
     engine: DownloadEngine,
     events_rx: UnboundedReceiver<EngineEvent>,
+    ipc_rx: Option<UnboundedReceiver<BrowserRequest>>,
     tray: TrayHandle,
     os_info: OsVersionInfo,
 
@@ -38,8 +45,18 @@ pub struct Win81DmApp {
 
     add_dialog: Option<AddUrlDialog>,
     import_dialog: Option<ImportDialog>,
+    media_dialog: Option<MediaGrabberDialog>,
+    media_probe_tx: Sender<Result<MediaInfo, String>>,
+    media_probe_rx: Receiver<Result<MediaInfo, String>>,
+    media_events_rx: Option<UnboundedReceiver<MediaEvent>>,
+    media_cancel: Option<Arc<AtomicBool>>,
+
     show_settings: bool,
     settings_ext_draft: String,
+    chrome_registered: bool,
+    chrome_status_msg: String,
+    media_tools_status: String,
+
     show_queues: bool,
     selected_queue_idx: usize,
     new_queue_name: String,
@@ -69,18 +86,22 @@ impl Win81DmApp {
         state: PersistedState,
         engine: DownloadEngine,
         events_rx: UnboundedReceiver<EngineEvent>,
+        ipc_rx: Option<UnboundedReceiver<BrowserRequest>>,
         tray: TrayHandle,
         os_info: OsVersionInfo,
     ) -> Self {
         theme::apply_theme(&cc.egui_ctx, state.config.theme);
         let (probe_tx, probe_rx) = mpsc::channel();
+        let (media_probe_tx, media_probe_rx) = mpsc::channel();
         let ext_draft = state.config.monitored_extensions.join(", ");
         let seq = win32::clipboard_sequence();
+        let chrome_registered = win32::is_chrome_native_host_registered();
 
         Self {
             state,
             engine,
             events_rx,
+            ipc_rx,
             tray,
             os_info,
             filter: SidebarFilter::All,
@@ -88,8 +109,16 @@ impl Win81DmApp {
             search_query: String::new(),
             add_dialog: None,
             import_dialog: None,
+            media_dialog: None,
+            media_probe_tx,
+            media_probe_rx,
+            media_events_rx: None,
+            media_cancel: None,
             show_settings: false,
             settings_ext_draft: ext_draft,
+            chrome_registered,
+            chrome_status_msg: String::new(),
+            media_tools_status: String::new(),
             show_queues: false,
             selected_queue_idx: 0,
             new_queue_name: String::new(),
@@ -252,6 +281,124 @@ impl Win81DmApp {
                     }
                 }
             }
+        }
+    }
+
+    fn drain_ipc_requests(&mut self, ctx: &egui::Context) {
+        let mut pending = Vec::new();
+        if let Some(rx) = self.ipc_rx.as_mut() {
+            while let Ok(req) = rx.try_recv() {
+                pending.push(req);
+            }
+        }
+        for req in pending {
+            match req {
+                BrowserRequest::Ping => {}
+                BrowserRequest::AddDownload {
+                    url,
+                    file_name,
+                    referer,
+                    user_agent,
+                    start_now,
+                } => {
+                    let fname = file_name
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| sanitize_filename(&s))
+                        .unwrap_or_else(|| infer_filename_from_url(&url));
+                    let cat = Category::from_filename(&fname);
+                    let dir = self.state.config.save_dir_for_category(cat);
+                    let mut item = DownloadItem::new(
+                        url,
+                        fname.clone(),
+                        dir,
+                        self.state.main_queue_id(),
+                        self.state.config.default_connections,
+                    );
+                    item.referer = referer;
+                    item.user_agent = user_agent;
+                    let should_start = start_now.unwrap_or(self.state.config.browser_auto_start);
+                    self.add_item_and_optionally_start(item, should_start);
+                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                    win32::show_balloon("Captured from Chrome", &fname);
+                    self.notify(format!("Captured from Chrome: {}", fname));
+                }
+                BrowserRequest::GrabMedia { url, title, referer } => {
+                    let dir = self.state.config.save_dir_for_category(Category::Video);
+                    self.media_dialog = Some(MediaGrabberDialog::new(
+                        dir,
+                        url,
+                        referer.unwrap_or_default(),
+                    ));
+                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    if let Some(t) = title {
+                        win32::show_balloon("Media Ready to Grab", &t);
+                    }
+                }
+            }
+        }
+    }
+
+    fn drain_media_events(&mut self) {
+        while let Ok(res) = self.media_probe_rx.try_recv() {
+            if let Some(dlg) = self.media_dialog.as_mut() {
+                dlg.probing = false;
+                match res {
+                    Ok(info) => {
+                        dlg.status_text = format!("Found {} non-DRM formats.", info.formats.len());
+                        dlg.info = Some(info);
+                    }
+                    Err(e) => {
+                        dlg.status_text = format!("Error: {}", e);
+                    }
+                }
+            }
+        }
+
+        let mut done = false;
+        if let Some(rx) = self.media_events_rx.as_mut() {
+            while let Ok(ev) = rx.try_recv() {
+                if let Some(dlg) = self.media_dialog.as_mut() {
+                    match ev {
+                        MediaEvent::Progress {
+                            percent,
+                            speed,
+                            eta,
+                            line: _,
+                        } => {
+                            dlg.progress_pct = percent;
+                            dlg.speed_text = speed;
+                            dlg.eta_text = eta;
+                            dlg.status_text = format!("Downloading... {:.1}%", percent);
+                        }
+                        MediaEvent::Log(l) => {
+                            dlg.log_lines.push(l);
+                            if dlg.log_lines.len() > 200 {
+                                dlg.log_lines.remove(0);
+                            }
+                        }
+                        MediaEvent::Finished { output_path } => {
+                            dlg.downloading = false;
+                            dlg.progress_pct = 100.0;
+                            dlg.status_text = "Download complete!".to_string();
+                            dlg.last_output_path = output_path.clone();
+                            win32::show_balloon("Media Download Complete", "Saved successfully.");
+                            done = true;
+                        }
+                        MediaEvent::Failed(msg) => {
+                            dlg.downloading = false;
+                            dlg.status_text = format!("Error: {}", msg);
+                            done = true;
+                        }
+                    }
+                }
+            }
+        }
+        if done {
+            self.media_events_rx = None;
+            self.media_cancel = None;
         }
     }
 
@@ -503,6 +650,8 @@ impl eframe::App for Win81DmApp {
         // Poll background channels & periodic subsystems
         self.drain_engine_events();
         self.drain_probe_results();
+        self.drain_ipc_requests(ctx);
+        self.drain_media_events();
         self.drain_tray_commands(ctx);
         self.tick_clipboard();
         self.tick_scheduler();
@@ -514,9 +663,14 @@ impl eframe::App for Win81DmApp {
             self.last_save = Instant::now();
         }
 
-        // Keep smooth repaint while active downloads exist
+        // Keep smooth repaint while active downloads or media grabber run
         let active_count = self.engine.active_count();
-        if active_count > 0 {
+        let media_busy = self
+            .media_dialog
+            .as_ref()
+            .map(|d| d.downloading || d.probing)
+            .unwrap_or(false);
+        if active_count > 0 || media_busy {
             ctx.request_repaint_after(Duration::from_millis(120));
         } else {
             ctx.request_repaint_after(Duration::from_millis(600));
@@ -565,6 +719,14 @@ impl eframe::App for Win81DmApp {
 
                     ui.separator();
 
+                    if ui.button("Grab Video").clicked() {
+                        let dir = self.state.config.save_dir_for_category(Category::Video);
+                        self.media_dialog = Some(MediaGrabberDialog::new(
+                            dir,
+                            String::new(),
+                            String::new(),
+                        ));
+                    }
                     if ui.button("Import .ef2").clicked() {
                         self.import_dialog = Some(ImportDialog {
                             open: true,
@@ -982,25 +1144,138 @@ impl eframe::App for Win81DmApp {
 
         // Settings dialog
         if self.show_settings {
-            let saved = draw_settings_dialog(
+            let act = draw_settings_dialog(
                 ctx,
                 &mut self.show_settings,
                 &mut self.state.config,
                 &mut self.settings_ext_draft,
+                self.chrome_registered,
+                &self.chrome_status_msg,
+                &self.media_tools_status,
             );
-            if saved {
-                self.engine.set_global_speed_limit(
-                    self.state.config.global_speed_limit_kbps.saturating_mul(1024),
-                );
-                self.engine.set_retry_policy(
-                    self.state.config.retry_attempts,
-                    self.state.config.retry_delay_secs,
-                );
-                self.engine.set_default_user_agent(self.state.config.user_agent.clone());
-                theme::apply_theme(ctx, self.state.config.theme);
-                let _ = self.state.save();
-                self.notify("Settings saved");
-                self.show_settings = false;
+            match act {
+                SettingsAction::None => {}
+                SettingsAction::Save => {
+                    self.engine.set_global_speed_limit(
+                        self.state.config.global_speed_limit_kbps.saturating_mul(1024),
+                    );
+                    self.engine.set_retry_policy(
+                        self.state.config.retry_attempts,
+                        self.state.config.retry_delay_secs,
+                    );
+                    self.engine
+                        .set_default_user_agent(self.state.config.user_agent.clone());
+                    theme::apply_theme(ctx, self.state.config.theme);
+                    let _ = self.state.save();
+                    self.notify("Settings saved");
+                    self.show_settings = false;
+                }
+                SettingsAction::RegisterChrome => {
+                    match win32::register_chrome_native_host(&self.state.config.chrome_extension_id) {
+                        Ok(path) => {
+                            self.chrome_registered = true;
+                            self.chrome_status_msg = format!("Registered: {}", path.display());
+                            let _ = self.state.save();
+                            self.notify("Chrome Native Host registered");
+                        }
+                        Err(e) => {
+                            self.chrome_status_msg = format!("Error: {}", e);
+                        }
+                    }
+                }
+                SettingsAction::UnregisterChrome => {
+                    let _ = win32::unregister_chrome_native_host();
+                    self.chrome_registered = false;
+                    self.chrome_status_msg = "Unregistered from Chrome.".to_string();
+                }
+                SettingsAction::DetectMediaTools => {
+                    let yt = media::detect_yt_dlp(&self.state.config.yt_dlp_path)
+                        .map(|c| c.describe())
+                        .unwrap_or_else(|| "NOT FOUND".to_string());
+                    let ff = media::detect_ffmpeg(&self.state.config.ffmpeg_path)
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "not found (optional)".to_string());
+                    self.media_tools_status = format!("yt-dlp: {} | ffmpeg: {}", yt, ff);
+                }
+            }
+        }
+
+        // Online Media Grabber dialog
+        let mut media_act = MediaGrabberAction::None;
+        if let Some(dlg) = self.media_dialog.as_mut() {
+            media_act = draw_media_grabber_dialog(ctx, dlg, &pal);
+            if !dlg.open && !dlg.downloading {
+                self.media_dialog = None;
+            }
+        }
+        match media_act {
+            MediaGrabberAction::None => {}
+            MediaGrabberAction::FetchFormats => {
+                if let Some(dlg) = self.media_dialog.as_mut() {
+                    match media::detect_yt_dlp(&self.state.config.yt_dlp_path) {
+                        Some(yt) => {
+                            dlg.probing = true;
+                            dlg.info = None;
+                            dlg.status_text = format!("Probing via {}...", yt.describe());
+                            let url = dlg.url.trim().to_string();
+                            let tx = self.media_probe_tx.clone();
+                            tokio::spawn(async move {
+                                let res = media::probe_media(&yt, &url).await;
+                                let _ = tx.send(res);
+                            });
+                        }
+                        None => {
+                            dlg.status_text = "Error: yt-dlp not found. Install Python 3.11 + `pip install yt-dlp` or set path in Options.".to_string();
+                        }
+                    }
+                }
+            }
+            MediaGrabberAction::StartDownload => {
+                if let Some(dlg) = self.media_dialog.as_mut() {
+                    match media::detect_yt_dlp(&self.state.config.yt_dlp_path) {
+                        Some(yt) => {
+                            let ff = media::detect_ffmpeg(&self.state.config.ffmpeg_path);
+                            let (tx, rx) = tokio_mpsc::unbounded_channel();
+                            let cancel = Arc::new(AtomicBool::new(false));
+                            self.media_events_rx = Some(rx);
+                            self.media_cancel = Some(cancel.clone());
+
+                            dlg.downloading = true;
+                            dlg.progress_pct = 0.0;
+                            dlg.log_lines.clear();
+                            dlg.last_output_path = None;
+                            dlg.status_text = "Starting yt-dlp...".to_string();
+
+                            let url = dlg.url.trim().to_string();
+                            let fmt = dlg.selected_format.clone();
+                            let out_dir = PathBuf::from(dlg.save_dir.trim());
+                            let referer = if dlg.referer.trim().is_empty() {
+                                None
+                            } else {
+                                Some(dlg.referer.trim().to_string())
+                            };
+                            let mp3 = dlg.audio_only_mp3;
+
+                            tokio::spawn(async move {
+                                media::download_media(
+                                    yt, ff, url, fmt, out_dir, referer, mp3, tx, cancel,
+                                )
+                                .await;
+                            });
+                        }
+                        None => {
+                            dlg.status_text = "Error: yt-dlp not found. Set path in Options or install via Python 3.11 (`pip install yt-dlp`).".to_string();
+                        }
+                    }
+                }
+            }
+            MediaGrabberAction::CancelDownload => {
+                if let Some(flag) = self.media_cancel.as_ref() {
+                    flag.store(true, Ordering::SeqCst);
+                }
+            }
+            MediaGrabberAction::OpenOutputFile(p) => {
+                win32::open_file(&p);
             }
         }
 

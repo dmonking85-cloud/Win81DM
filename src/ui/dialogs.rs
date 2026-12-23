@@ -3,7 +3,8 @@ use egui::{Vec2, Window};
 use std::path::PathBuf;
 use uuid::Uuid;
 use win81dm_core::config::{AppConfig, ThemeMode};
-use win81dm_core::model::{format_bytes, infer_filename_from_url, parse_ef2, Category, ImportEntry};
+use win81dm_core::media::MediaInfo;
+use win81dm_core::model::{format_bytes, format_duration, infer_filename_from_url, parse_ef2, Category, ImportEntry};
 use win81dm_core::os_guard::OsVersionInfo;
 use win81dm_core::scheduler::{PostQueueAction, QueueDef};
 
@@ -339,18 +340,29 @@ pub fn draw_import_dialog(
     result
 }
 
+pub enum SettingsAction {
+    None,
+    Save,
+    RegisterChrome,
+    UnregisterChrome,
+    DetectMediaTools,
+}
+
 pub fn draw_settings_dialog(
     ctx: &egui::Context,
     open: &mut bool,
     cfg: &mut AppConfig,
     ext_draft: &mut String,
-) -> bool {
-    let mut saved = false;
+    chrome_registered: bool,
+    chrome_status_msg: &str,
+    media_tools_status: &str,
+) -> SettingsAction {
+    let mut act = SettingsAction::None;
     let mut is_open = *open;
 
     Window::new("Win81DM Options & Settings")
         .open(&mut is_open)
-        .default_size(Vec2::new(560.0, 440.0))
+        .default_size(Vec2::new(600.0, 520.0))
         .show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.heading("General");
@@ -421,6 +433,75 @@ pub fn draw_settings_dialog(
                     });
 
                 ui.separator();
+                ui.heading("Chrome Browser Integration (Windows 8.1 / Chrome 109+)");
+                ui.label(if chrome_registered {
+                    "Status: Registered in HKCU NativeMessagingHosts"
+                } else {
+                    "Status: Not registered yet"
+                });
+                egui::Grid::new("settings_chrome")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("Chrome Extension ID:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut cfg.chrome_extension_id)
+                                .desired_width(320.0)
+                                .hint_text("32-letter ID from chrome://extensions"),
+                        );
+                        ui.end_row();
+                    });
+                ui.checkbox(&mut cfg.browser_auto_start, "Auto-start downloads captured from Chrome");
+                ui.horizontal(|ui| {
+                    if ui.button("Register Chrome Host").clicked() {
+                        act = SettingsAction::RegisterChrome;
+                    }
+                    if ui.button("Unregister").clicked() {
+                        act = SettingsAction::UnregisterChrome;
+                    }
+                });
+                if !chrome_status_msg.is_empty() {
+                    ui.small(chrome_status_msg);
+                }
+
+                ui.separator();
+                ui.heading("Online Video Grabber (Non-DRM via yt-dlp)");
+                ui.small("On Windows 8.1, install Python 3.11 + `pip install yt-dlp`, or pick a compatible yt-dlp.exe path. DRM-protected content is strictly refused.");
+                egui::Grid::new("settings_media")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("yt-dlp path (blank = auto):");
+                        ui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(&mut cfg.yt_dlp_path).desired_width(270.0));
+                            if ui.button("Browse...").clicked() {
+                                if let Some(p) = rfd::FileDialog::new().add_filter("Executable", &["exe"]).pick_file() {
+                                    cfg.yt_dlp_path = p.to_string_lossy().into_owned();
+                                }
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("ffmpeg path (blank = auto):");
+                        ui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(&mut cfg.ffmpeg_path).desired_width(270.0));
+                            if ui.button("Browse...").clicked() {
+                                if let Some(p) = rfd::FileDialog::new().add_filter("Executable", &["exe"]).pick_file() {
+                                    cfg.ffmpeg_path = p.to_string_lossy().into_owned();
+                                }
+                            }
+                        });
+                        ui.end_row();
+                    });
+                ui.horizontal(|ui| {
+                    if ui.button("Detect Tools").clicked() {
+                        act = SettingsAction::DetectMediaTools;
+                    }
+                    if !media_tools_status.is_empty() {
+                        ui.small(media_tools_status);
+                    }
+                });
+
+                ui.separator();
                 ui.heading("Clipboard Monitor");
                 ui.checkbox(&mut cfg.clipboard_monitor, "Watch clipboard for downloadable file URLs");
                 ui.label("Monitored file extensions (comma-separated):");
@@ -443,7 +524,7 @@ pub fn draw_settings_dialog(
                             .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
                             .filter(|s| !s.is_empty())
                             .collect();
-                        saved = true;
+                        act = SettingsAction::Save;
                     }
                 });
             });
@@ -452,7 +533,7 @@ pub fn draw_settings_dialog(
     if !is_open {
         *open = false;
     }
-    saved
+    act
 }
 
 pub enum QueueDialogAction {
@@ -580,7 +661,7 @@ pub fn draw_about_dialog(ctx: &egui::Context, open: &mut bool, os_info: OsVersio
         .resizable(false)
         .default_size(Vec2::new(420.0, 230.0))
         .show(ctx, |ui| {
-            ui.heading("Win81DM v0.1.0");
+            ui.heading("Win81DM v0.2.0");
             ui.label("A fast, multi-threaded Internet Download Manager built in Rust exclusively for Windows 8.1.");
             ui.separator();
             ui.label(format!("Verified OS: {}", os_info.friendly_name()));
@@ -632,4 +713,235 @@ pub fn draw_clipboard_prompt(ctx: &egui::Context, url: &str) -> ClipboardPromptA
 
 pub fn format_opt_size(size: Option<u64>) -> String {
     size.map(format_bytes).unwrap_or_else(|| "Unknown".to_string())
+}
+
+pub struct MediaGrabberDialog {
+    pub open: bool,
+    pub url: String,
+    pub referer: String,
+    pub save_dir: String,
+    pub selected_format: String,
+    pub audio_only_mp3: bool,
+    pub probing: bool,
+    pub downloading: bool,
+    pub progress_pct: f32,
+    pub speed_text: String,
+    pub eta_text: String,
+    pub status_text: String,
+    pub info: Option<MediaInfo>,
+    pub log_lines: Vec<String>,
+    pub last_output_path: Option<PathBuf>,
+}
+
+impl MediaGrabberDialog {
+    pub fn new(save_dir: PathBuf, prefill_url: String, referer: String) -> Self {
+        Self {
+            open: true,
+            url: prefill_url,
+            referer,
+            save_dir: save_dir.to_string_lossy().into_owned(),
+            selected_format: "bestvideo+bestaudio/best".to_string(),
+            audio_only_mp3: false,
+            probing: false,
+            downloading: false,
+            progress_pct: 0.0,
+            speed_text: String::new(),
+            eta_text: String::new(),
+            status_text: String::new(),
+            info: None,
+            log_lines: Vec::new(),
+            last_output_path: None,
+        }
+    }
+}
+
+pub enum MediaGrabberAction {
+    None,
+    FetchFormats,
+    StartDownload,
+    CancelDownload,
+    OpenOutputFile(PathBuf),
+}
+
+pub fn draw_media_grabber_dialog(
+    ctx: &egui::Context,
+    dlg: &mut MediaGrabberDialog,
+    pal: &Palette,
+) -> MediaGrabberAction {
+    let mut act = MediaGrabberAction::None;
+    let mut open = dlg.open;
+
+    Window::new("Online Video & Audio Grabber (Non-DRM)")
+        .open(&mut open)
+        .default_size(Vec2::new(620.0, 440.0))
+        .show(ctx, |ui| {
+            ui.colored_label(
+                pal.muted,
+                "Supports YouTube and non-DRM web video players via yt-dlp. DRM-protected / encrypted copyrighted streams are strictly refused.",
+            );
+            ui.add_space(4.0);
+
+            egui::Grid::new("media_grab_grid")
+                .num_columns(2)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    ui.strong("Page URL:");
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut dlg.url)
+                                .desired_width(360.0)
+                                .hint_text("https://www.youtube.com/watch?v=..."),
+                        );
+                        let can_fetch = !dlg.probing && !dlg.downloading && !dlg.url.trim().is_empty();
+                        if ui.add_enabled(can_fetch, egui::Button::new("Fetch Formats")).clicked() {
+                            act = MediaGrabberAction::FetchFormats;
+                        }
+                    });
+                    ui.end_row();
+
+                    ui.strong("Save To:");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut dlg.save_dir).desired_width(360.0));
+                        if ui.button("Browse...").clicked() {
+                            if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                                dlg.save_dir = p.to_string_lossy().into_owned();
+                            }
+                        }
+                    });
+                    ui.end_row();
+
+                    ui.strong("Quality:");
+                    egui::ComboBox::from_id_source("media_fmt_combo")
+                        .width(420.0)
+                        .selected_text(format_selection_label(&dlg.selected_format, dlg.info.as_ref()))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut dlg.selected_format,
+                                "bestvideo+bestaudio/best".to_string(),
+                                "Best Video + Audio (auto-merge with ffmpeg)",
+                            );
+                            ui.selectable_value(
+                                &mut dlg.selected_format,
+                                "best[ext=mp4]/best".to_string(),
+                                "Best Single-File MP4 (no ffmpeg required)",
+                            );
+                            ui.selectable_value(
+                                &mut dlg.selected_format,
+                                "best[height<=720]/bestvideo[height<=720]+bestaudio/best".to_string(),
+                                "720p HD",
+                            );
+                            ui.selectable_value(
+                                &mut dlg.selected_format,
+                                "best[height<=480]/bestvideo[height<=480]+bestaudio/best".to_string(),
+                                "480p SD",
+                            );
+                            ui.selectable_value(
+                                &mut dlg.selected_format,
+                                "bestaudio/best".to_string(),
+                                "Best Audio Only",
+                            );
+                            if let Some(info) = dlg.info.as_ref() {
+                                ui.separator();
+                                for f in &info.formats {
+                                    ui.selectable_value(
+                                        &mut dlg.selected_format,
+                                        f.format_id.clone(),
+                                        &f.display_label,
+                                    );
+                                }
+                            }
+                        });
+                    ui.end_row();
+                });
+
+            ui.checkbox(&mut dlg.audio_only_mp3, "Extract audio as MP3 (requires ffmpeg)");
+
+            if let Some(info) = dlg.info.as_ref() {
+                ui.add_space(4.0);
+                ui.group(|ui| {
+                    ui.strong(&info.title);
+                    let dur = info
+                        .duration_secs
+                        .map(format_duration)
+                        .unwrap_or_else(|| "—".to_string());
+                    ui.label(format!(
+                        "Source: {} • Uploader: {} • Duration: {} • {} non-DRM formats",
+                        info.extractor,
+                        if info.uploader.is_empty() { "—" } else { &info.uploader },
+                        dur,
+                        info.formats.len()
+                    ));
+                });
+            }
+
+            if !dlg.status_text.is_empty() {
+                ui.add_space(4.0);
+                let col = if dlg.status_text.contains("DRM") || dlg.status_text.starts_with("Error") {
+                    pal.danger
+                } else {
+                    pal.accent
+                };
+                ui.colored_label(col, &dlg.status_text);
+            }
+
+            if dlg.downloading || dlg.progress_pct > 0.0 {
+                ui.add_space(4.0);
+                ui.add(
+                    egui::ProgressBar::new((dlg.progress_pct / 100.0).clamp(0.0, 1.0))
+                        .show_percentage()
+                        .animate(dlg.downloading),
+                );
+                if !dlg.speed_text.is_empty() || !dlg.eta_text.is_empty() {
+                    ui.label(format!("Speed: {} • ETA: {}", dlg.speed_text, dlg.eta_text));
+                }
+            }
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if dlg.downloading {
+                    if ui.button("Cancel Download").clicked() {
+                        act = MediaGrabberAction::CancelDownload;
+                    }
+                } else {
+                    let can_start = !dlg.probing && !dlg.url.trim().is_empty();
+                    if ui.add_enabled(can_start, egui::Button::new("Download Media")).clicked() {
+                        act = MediaGrabberAction::StartDownload;
+                    }
+                }
+                if let Some(ref p) = dlg.last_output_path {
+                    if !dlg.downloading && p.exists() && ui.button("Open Downloaded File").clicked() {
+                        act = MediaGrabberAction::OpenOutputFile(p.clone());
+                    }
+                }
+            });
+
+            if !dlg.log_lines.is_empty() {
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .max_height(110.0)
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        for line in &dlg.log_lines {
+                            ui.small(line);
+                        }
+                    });
+            }
+        });
+
+    dlg.open = open;
+    act
+}
+
+fn format_selection_label(sel: &str, info: Option<&MediaInfo>) -> String {
+    match sel {
+        "bestvideo+bestaudio/best" => "Best Video + Audio (auto-merge)".to_string(),
+        "best[ext=mp4]/best" => "Best Single-File MP4".to_string(),
+        "best[height<=720]/bestvideo[height<=720]+bestaudio/best" => "720p HD".to_string(),
+        "best[height<=480]/bestvideo[height<=480]+bestaudio/best" => "480p SD".to_string(),
+        "bestaudio/best" => "Best Audio Only".to_string(),
+        id => info
+            .and_then(|i| i.formats.iter().find(|f| f.format_id == id))
+            .map(|f| f.display_label.clone())
+            .unwrap_or_else(|| format!("Format ID: {}", id)),
+    }
 }

@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "Win81DM Browser Integration",
+  "version": "0.2.0",
+  "description": "Auto-capture downloads and detect non-DRM online video/audio links for Win81DM on Windows 8.1. Does not bypass DRM or copy protection.",
+  "minimum_chrome_version": "109",
+  "permissions": [
+    "downloads",
+    "webRequest",
+    "activeTab",
+    "tabs",
+    "storage",
+    "contextMenus",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Win81DM Browser Integration",
+    "default_popup": "popup.html"
+  }
+}

@@ -9,6 +9,7 @@ mod win32;
 fn main() {
     use win81dm_core::config::PersistedState;
     use win81dm_core::engine::DownloadEngine;
+    use win81dm_core::ipc;
     use win81dm_core::os_guard;
 
     // 1. STRICT WINDOWS 8.1 GATE — runs BEFORE initializing runtime, tray, or GUI.
@@ -51,10 +52,19 @@ fn main() {
         persisted.config.retry_delay_secs,
     );
 
-    // 5. Spawn native Win32 system tray icon (Shell_NotifyIconW).
+    // 5. Start token-authenticated loopback IPC listener for the Chrome Native Messaging Host.
+    let ipc_rx = match ipc::spawn_ipc_server() {
+        Ok((rx, _ep)) => Some(rx),
+        Err(e) => {
+            eprintln!("Warning: Chrome IPC bridge unavailable: {}", e);
+            None
+        }
+    };
+
+    // 6. Spawn native Win32 system tray icon (Shell_NotifyIconW).
     let tray = win32::spawn_tray_icon();
 
-    // 6. Launch eframe/egui desktop GUI (glow backend, Windows 8.1 friendly).
+    // 7. Launch eframe/egui desktop GUI (glow backend, Windows 8.1 friendly).
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Win81DM — Download Manager for Windows 8.1")
@@ -74,12 +84,14 @@ fn main() {
                 persisted,
                 engine,
                 events_rx,
+                ipc_rx,
                 tray,
                 os_info,
             ))
         }),
     );
 
+    ipc::IpcEndpoint::remove();
     win32::remove_tray_icon();
 
     if let Err(err) = result {

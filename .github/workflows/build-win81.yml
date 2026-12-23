@@ -60,13 +60,17 @@ jobs:
       - name: Build release binary for Windows 8.1 x64
         run: cargo +1.77.2 build --release --target ${{ env.TARGET }}
 
-      - name: Verify PE subsystem (6.03) and DLL imports
+      - name: Verify PE subsystems (6.03) and DLL imports for both binaries
         shell: pwsh
         run: |
           $exe = "target\${{ env.TARGET }}\release\Win81DM.exe"
+          $nmh = "target\${{ env.TARGET }}\release\win81dm-nmh.exe"
           if (-not (Test-Path $exe)) { throw "Binary not found: $exe" }
-          $sizeMb = [math]::Round((Get-Item $exe).Length / 1MB, 2)
-          Write-Host "Built $exe ($sizeMb MB)"
+          if (-not (Test-Path $nmh)) { throw "Native host binary not found: $nmh" }
+          $exeMb = [math]::Round((Get-Item $exe).Length / 1MB, 2)
+          $nmhMb = [math]::Round((Get-Item $nmh).Length / 1MB, 2)
+          Write-Host "Built $exe ($exeMb MB)"
+          Write-Host "Built $nmh ($nmhMb MB)"
 
           # Locate dumpbin.exe via vswhere
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -76,22 +80,30 @@ jobs:
             Select-Object -First 1 -ExpandProperty FullName
 
           if ($dumpbin) {
-            Write-Host "=== PE HEADERS ==="
+            Write-Host "=== Win81DM.exe PE HEADERS ==="
             & $dumpbin /headers $exe | Select-String -Pattern "subsystem|operating system version|machine"
-            Write-Host "=== DLL DEPENDENTS ==="
+            Write-Host "=== win81dm-nmh.exe PE HEADERS ==="
+            & $dumpbin /headers $nmh | Select-String -Pattern "subsystem|operating system version|machine"
+            Write-Host "=== Win81DM.exe DLL DEPENDENTS ==="
             & $dumpbin /dependents $exe
+            Write-Host "=== win81dm-nmh.exe DLL DEPENDENTS ==="
+            & $dumpbin /dependents $nmh
           } else {
             Write-Host "dumpbin.exe not found, skipping PE inspection"
           }
 
           # Compute SHA256
-          $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash
-          "$hash  Win81DM-x64-win81.exe" | Out-File -Encoding ascii "Win81DM-x64-win81.sha256"
-          Write-Host "SHA256: $hash"
+          $h1 = (Get-FileHash -Algorithm SHA256 $exe).Hash
+          $h2 = (Get-FileHash -Algorithm SHA256 $nmh).Hash
+          "$h1  Win81DM.exe`n$h2  win81dm-nmh.exe" | Out-File -Encoding ascii "Win81DM-x64-win81.sha256"
+          Write-Host "SHA256 Win81DM.exe: $h1"
+          Write-Host "SHA256 win81dm-nmh.exe: $h2"
 
-          # Stage portable zip
+          # Stage portable zip (includes Chrome extension folder!)
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item $exe dist\Win81DM.exe
+          Copy-Item $nmh dist\win81dm-nmh.exe
+          Copy-Item -Recurse extension dist\extension
           Copy-Item README.md dist\README.md
           Copy-Item Win81DM-x64-win81.sha256 dist\Win81DM-x64-win81.sha256
           Compress-Archive -Path dist\* -DestinationPath Win81DM-x64-win81.zip -Force
@@ -102,6 +114,7 @@ jobs:
           name: Win81DM-x64-win81
           path: |
             target/x86_64-pc-windows-msvc/release/Win81DM.exe
+            target/x86_64-pc-windows-msvc/release/win81dm-nmh.exe
             Win81DM-x64-win81.zip
             Win81DM-x64-win81.sha256
             Cargo.lock
@@ -112,6 +125,7 @@ jobs:
         with:
           files: |
             target/x86_64-pc-windows-msvc/release/Win81DM.exe
+            target/x86_64-pc-windows-msvc/release/win81dm-nmh.exe
             Win81DM-x64-win81.zip
             Win81DM-x64-win81.sha256
           generate_release_notes: true

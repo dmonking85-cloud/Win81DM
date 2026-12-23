@@ -280,3 +280,109 @@ pub fn reveal_in_explorer(path: &Path) {
         ShellExecuteW(0, op.as_ptr(), explorer.as_ptr(), arg.as_ptr(), std::ptr::null(), 1);
     }
 }
+
+const CHROME_NMH_SUBKEY: &str = "SOFTWARE\\Google\\Chrome\\NativeMessagingHosts\\com.win81dm.bridge";
+
+fn chrome_manifest_path() -> std::path::PathBuf {
+    win81dm_core::config::PersistedState::data_dir().join("com.win81dm.bridge.json")
+}
+
+/// Registers the Win81DM Chrome Native Messaging Host manifest under HKCU (no admin required).
+pub fn register_chrome_native_host(extension_id: &str) -> Result<std::path::PathBuf, String> {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_SZ,
+    };
+
+    let exe_dir = std::env::current_exe()
+        .map_err(|e| format!("Cannot locate Win81DM.exe: {}", e))?
+        .parent()
+        .ok_or_else(|| "Cannot locate executable directory".to_string())?
+        .to_path_buf();
+    let nmh_exe = exe_dir.join("win81dm-nmh.exe");
+    if !nmh_exe.exists() {
+        return Err(format!(
+            "Companion bridge binary not found:\n{}\nKeep win81dm-nmh.exe in the same folder as Win81DM.exe.",
+            nmh_exe.display()
+        ));
+    }
+
+    let manifest_json = win81dm_core::ipc::build_native_host_manifest(&nmh_exe, extension_id)?;
+    let manifest_path = chrome_manifest_path();
+    if let Some(parent) = manifest_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {}", e))?;
+    }
+    std::fs::write(&manifest_path, manifest_json)
+        .map_err(|e| format!("Failed to write host manifest: {}", e))?;
+
+    let subkey_w = wide_null(CHROME_NMH_SUBKEY);
+    let value_w = wide_null(&manifest_path.to_string_lossy());
+    let mut hkey: HKEY = 0;
+
+    unsafe {
+        let status = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            subkey_w.as_ptr(),
+            0,
+            std::ptr::null(),
+            0,
+            KEY_WRITE,
+            std::ptr::null(),
+            &mut hkey,
+            std::ptr::null_mut(),
+        );
+        if status != 0 {
+            return Err(format!("Failed to create Chrome registry key (error {})", status));
+        }
+
+        let byte_len = (value_w.len() * std::mem::size_of::<u16>()) as u32;
+        let set_status = RegSetValueExW(
+            hkey,
+            std::ptr::null(),
+            0,
+            REG_SZ,
+            value_w.as_ptr() as *const u8,
+            byte_len,
+        );
+        RegCloseKey(hkey);
+
+        if set_status != 0 {
+            return Err(format!("Failed to write Chrome registry value (error {})", set_status));
+        }
+    }
+
+    Ok(manifest_path)
+}
+
+/// Removes the Win81DM Chrome Native Messaging Host registration and manifest file.
+pub fn unregister_chrome_native_host() -> Result<(), String> {
+    use windows_sys::Win32::System::Registry::{RegDeleteKeyW, HKEY_CURRENT_USER};
+
+    let subkey_w = wide_null(CHROME_NMH_SUBKEY);
+    unsafe {
+        let _ = RegDeleteKeyW(HKEY_CURRENT_USER, subkey_w.as_ptr());
+    }
+    let _ = std::fs::remove_file(chrome_manifest_path());
+    Ok(())
+}
+
+/// Checks whether the Chrome Native Messaging Host manifest file and registry key exist.
+pub fn is_chrome_native_host_registered() -> bool {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+    };
+
+    if !chrome_manifest_path().exists() {
+        return false;
+    }
+    let subkey_w = wide_null(CHROME_NMH_SUBKEY);
+    let mut hkey: HKEY = 0;
+    unsafe {
+        let status = RegOpenKeyExW(HKEY_CURRENT_USER, subkey_w.as_ptr(), 0, KEY_READ, &mut hkey);
+        if status == 0 {
+            RegCloseKey(hkey);
+            true
+        } else {
+            false
+        }
+    }
+}

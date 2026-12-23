@@ -1,6 +1,6 @@
 [package]
 name = "win81dm"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.77.2"
 authors = ["dmonking85-cloud"]
@@ -16,9 +16,13 @@ path = "src/lib.rs"
 name = "Win81DM"
 path = "src/main.rs"
 
+[[bin]]
+name = "win81dm-nmh"
+path = "src/bin/win81dm_nmh.rs"
+
 [dependencies]
 # Core async runtime & HTTP/HTTPS engine (pinned for Rust 1.77.2 compatibility)
-tokio = { version = "=1.38.1", features = ["rt-multi-thread", "fs", "io-util", "sync", "time", "macros", "net"] }
+tokio = { version = "=1.38.1", features = ["rt-multi-thread", "fs", "io-util", "sync", "time", "macros", "net", "process"] }
 reqwest = { version = "=0.12.5", default-features = false, features = ["rustls-tls-webpki-roots", "stream"] }
 futures-util = { version = "=0.3.31", default-features = false, features = ["std"] }
 
@@ -43,6 +47,7 @@ windows-sys = { version = "=0.52.0", features = [
     "Win32_System_SystemInformation",
     "Win32_System_DataExchange",
     "Win32_System_Memory",
+    "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Shell",

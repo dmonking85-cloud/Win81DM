@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Win81DM</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>Win81DM</h1>
+      <span class="subtitle">Windows 8.1 Bridge</span>
+    </div>
+    <span id="host-badge" class="badge offline">Checking...</span>
+  </div>
+
+  <div class="section toggle-row">
+    <label for="auto-capture">Auto-capture Chrome downloads</label>
+    <input type="checkbox" id="auto-capture" />
+  </div>
+
+  <div class="section">
+    <button id="grab-page-btn" class="primary">Grab Video / Audio from This Page</button>
+    <div id="status-msg" class="status-msg"></div>
+  </div>
+
+  <div class="section">
+    <h2>Detected Non-DRM Media</h2>
+    <div id="media-list" class="media-list">
+      <div class="empty">No non-DRM media detected on this tab yet.</div>
+    </div>
+  </div>
+
+  <div class="section">
+    <label class="small-label" for="excluded-hosts">Excluded domains (comma-separated)</label>
+    <input type="text" id="excluded-hosts" placeholder="localhost, 127.0.0.1" />
+    <button id="save-hosts-btn" class="secondary">Save Exclusions</button>
+  </div>
+
+  <div class="footer">
+    DRM-protected and encrypted copyrighted streams are not supported.
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

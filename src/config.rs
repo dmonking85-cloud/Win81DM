@@ -46,6 +46,18 @@ pub struct AppConfig {
     pub retry_attempts: u8,
     pub retry_delay_secs: u64,
     pub theme: ThemeMode,
+    #[serde(default)]
+    pub chrome_extension_id: String,
+    #[serde(default = "default_true")]
+    pub browser_auto_start: bool,
+    #[serde(default)]
+    pub yt_dlp_path: String,
+    #[serde(default)]
+    pub ffmpeg_path: String,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for AppConfig {
@@ -72,6 +84,10 @@ impl Default for AppConfig {
             retry_attempts: 5,
             retry_delay_secs: 3,
             theme: ThemeMode::Dark,
+            chrome_extension_id: String::new(),
+            browser_auto_start: true,
+            yt_dlp_path: String::new(),
+            ffmpeg_path: String::new(),
         }
     }
 }
