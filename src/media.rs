@@ -64,7 +64,9 @@ impl YtDlpCommand {
     }
 }
 
-/// Auto-detects `yt-dlp` (user override, next to executable, PATH, or `python -m yt_dlp`).
+/// Auto-detects `yt-dlp` on Windows 8.1, prioritizing explicit user path first,
+/// then Python 3.11 (the final Python release supporting Windows 8.1), so an old
+/// Python 3.8 `yt-dlp.exe` on PATH does not shadow a fresh Python 3.11 install.
 pub fn detect_yt_dlp(custom_path: &str) -> Option<YtDlpCommand> {
     let trimmed = custom_path.trim();
     if !trimmed.is_empty() && Path::new(trimmed).exists() {
@@ -74,7 +76,65 @@ pub fn detect_yt_dlp(custom_path: &str) -> Option<YtDlpCommand> {
         });
     }
 
-    // Check next to Win81DM.exe
+    // 1. Prefer Python 3.11 (best & final officially supported Python on Windows 8.1)
+    let mut py311_scripts: Vec<PathBuf> = Vec::new();
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        py311_scripts.push(
+            PathBuf::from(&local_app)
+                .join("Programs")
+                .join("Python")
+                .join("Python311")
+                .join("Scripts")
+                .join("yt-dlp.exe"),
+        );
+    }
+    if let Ok(app_data) = std::env::var("APPDATA") {
+        py311_scripts.push(
+            PathBuf::from(&app_data)
+                .join("Python")
+                .join("Python311")
+                .join("Scripts")
+                .join("yt-dlp.exe"),
+        );
+    }
+    for cand in py311_scripts {
+        if cand.exists() {
+            return Some(YtDlpCommand {
+                program: cand.to_string_lossy().into_owned(),
+                prefix_args: Vec::new(),
+            });
+        }
+    }
+    if command_exists("py", &["-3.11", "-m", "yt_dlp", "--version"]) {
+        return Some(YtDlpCommand {
+            program: "py".to_string(),
+            prefix_args: vec!["-3.11".to_string(), "-m".to_string(), "yt_dlp".to_string()],
+        });
+    }
+    let mut py311_exes: Vec<PathBuf> = Vec::new();
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        py311_exes.push(
+            PathBuf::from(&local_app)
+                .join("Programs")
+                .join("Python")
+                .join("Python311")
+                .join("python.exe"),
+        );
+    }
+    py311_exes.push(PathBuf::from(r"C:\Python311\python.exe"));
+    for exe in py311_exes {
+        if exe.exists() {
+            let exe_s = exe.to_string_lossy().into_owned();
+            if command_exists(&exe_s, &["-m", "yt_dlp", "--version"]) {
+                return Some(YtDlpCommand {
+                    program: exe_s,
+                    prefix_args: vec!["-m".to_string(), "yt_dlp".to_string()],
+                });
+            }
+        }
+    }
+
+    // 2. Check next to Win81DM.exe
     if let Ok(exe_dir) = std::env::current_exe().map(|p| p.parent().map(|d| d.to_path_buf())) {
         if let Some(dir) = exe_dir {
             for name in ["yt-dlp.exe", "yt-dlp_x86.exe"] {
@@ -89,7 +149,7 @@ pub fn detect_yt_dlp(custom_path: &str) -> Option<YtDlpCommand> {
         }
     }
 
-    // Check yt-dlp on PATH
+    // 3. Check yt-dlp on PATH
     if command_exists("yt-dlp", &["--version"]) {
         return Some(YtDlpCommand {
             program: "yt-dlp".to_string(),
@@ -97,10 +157,10 @@ pub fn detect_yt_dlp(custom_path: &str) -> Option<YtDlpCommand> {
         });
     }
 
-    // Check common Windows Python user-script installs for yt-dlp.exe
+    // 4. Other Python user-script installs (3.12 / 3.10)
     let mut script_candidates: Vec<PathBuf> = Vec::new();
     if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-        for ver in ["Python312", "Python311", "Python310"] {
+        for ver in ["Python312", "Python310"] {
             script_candidates.push(
                 PathBuf::from(&local_app)
                     .join("Programs")
@@ -112,7 +172,7 @@ pub fn detect_yt_dlp(custom_path: &str) -> Option<YtDlpCommand> {
         }
     }
     if let Ok(app_data) = std::env::var("APPDATA") {
-        for ver in ["Python312", "Python311", "Python310"] {
+        for ver in ["Python312", "Python310"] {
             script_candidates.push(
                 PathBuf::from(&app_data)
                     .join("Python")
@@ -131,11 +191,10 @@ pub fn detect_yt_dlp(custom_path: &str) -> Option<YtDlpCommand> {
         }
     }
 
-    // Recommended on Windows 8.1: Python 3.11 / 3.12 + `pip install yt-dlp`
+    // 5. Fallback python / py launchers
     let py_probes: &[(&str, &[&str])] = &[
         ("python", &["-m", "yt_dlp"]),
         ("py", &["-3.12", "-m", "yt_dlp"]),
-        ("py", &["-3.11", "-m", "yt_dlp"]),
         ("py", &["-3", "-m", "yt_dlp"]),
         ("py", &["-m", "yt_dlp"]),
     ];
@@ -150,10 +209,10 @@ pub fn detect_yt_dlp(custom_path: &str) -> Option<YtDlpCommand> {
         }
     }
 
-    // Check explicit Windows Python directories even if not on PATH
+    // 6. Explicit Windows Python 3.12 / 3.10 directories
     let mut py_exes: Vec<PathBuf> = Vec::new();
     if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-        for ver in ["Python312", "Python311", "Python310"] {
+        for ver in ["Python312", "Python310"] {
             py_exes.push(
                 PathBuf::from(&local_app)
                     .join("Programs")
@@ -163,7 +222,7 @@ pub fn detect_yt_dlp(custom_path: &str) -> Option<YtDlpCommand> {
             );
         }
     }
-    for ver in ["Python312", "Python311", "Python310"] {
+    for ver in ["Python312", "Python310"] {
         py_exes.push(PathBuf::from(format!("C:\\{}\\python.exe", ver)));
     }
     for exe in py_exes {
@@ -179,6 +238,27 @@ pub fn detect_yt_dlp(custom_path: &str) -> Option<YtDlpCommand> {
     }
 
     None
+}
+
+/// Returns the version string printed by `yt-dlp --version`, if runnable.
+pub fn yt_dlp_version(yt: &YtDlpCommand) -> Option<String> {
+    let mut cmd = std::process::Command::new(&yt.program);
+    cmd.args(&yt.prefix_args)
+        .arg("--version")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if v.is_empty() { None } else { Some(v) }
 }
 
 /// Detects an external JS runtime (Deno or Node.js) required by modern yt-dlp for YouTube formats.
@@ -223,12 +303,28 @@ pub fn explain_yt_dlp_error(raw_err: &str) -> String {
         return DRM_REFUSAL_MESSAGE.to_string();
     }
     let lower = raw_err.to_ascii_lowercase();
+    // Check outdated yt-dlp / Python 3.8 deprecation BEFORE "requested format is not available",
+    // because an outdated client makes YouTube return only images/thumbnails (400 Precondition failed).
+    if lower.contains("support for python version 3.8")
+        || lower.contains("python version 3.8 has been deprecated")
+        || lower.contains("precondition check failed")
+        || lower.contains("signature extraction failed")
+        || lower.contains("only images are available")
+    {
+        return format!(
+            "{}\n\nFix on Windows 8.1: Your yt-dlp is outdated (or running on Python 3.8). \
+             Install Python 3.11.9 (64-bit) from python.org, then run:\n\
+             py -3.11 -m pip install -U \"yt-dlp[default]\"\n\
+             Win81DM will automatically prefer Python 3.11 (or pick it in Options).",
+            raw_err.trim()
+        );
+    }
     if lower.contains("no supported javascript runtime")
         || lower.contains("js runtime")
         || lower.contains("ejs")
     {
         return format!(
-            "{}\n\nFix on Windows 8.1: Place `node.exe` or `deno.exe` next to Win81DM.exe (or add to PATH), then update yt-dlp (`python -m pip install -U \"yt-dlp[default]\"`).",
+            "{}\n\nFix on Windows 8.1: Place `node.exe` or `deno.exe` next to Win81DM.exe (or add to PATH), then update yt-dlp (`py -3.11 -m pip install -U \"yt-dlp[default]\"`).",
             raw_err.trim()
         );
     }
@@ -240,13 +336,13 @@ pub fn explain_yt_dlp_error(raw_err: &str) -> String {
     }
     if lower.contains("sign in to confirm") || lower.contains("not a bot") {
         return format!(
-            "{}\n\nTip: YouTube requested verification for this video. Try updating yt-dlp (`python -m pip install -U \"yt-dlp[default]\"`) or trying a different network.",
+            "{}\n\nTip: YouTube requested verification for this video. Try updating yt-dlp (`py -3.11 -m pip install -U \"yt-dlp[default]\"`) or trying a different network.",
             raw_err.trim()
         );
     }
     if lower.contains("unable to extract") || lower.contains("signature") || lower.contains("nsig") {
         return format!(
-            "{}\n\nFix: Your yt-dlp version is likely outdated for YouTube. Run: python -m pip install -U \"yt-dlp[default]\"",
+            "{}\n\nFix: Your yt-dlp version is likely outdated for YouTube. Run: py -3.11 -m pip install -U \"yt-dlp[default]\"",
             raw_err.trim()
         );
     }
@@ -711,5 +807,16 @@ mod tests {
         );
         let hint = explain_yt_dlp_error("WARNING: [youtube] No supported JavaScript runtime could be found");
         assert!(hint.contains("deno.exe") || hint.contains("node.exe"));
+
+        // Ensure outdated Python 3.8 / Precondition check failed error does NOT show misleading ffmpeg hint
+        let py38_err = "\
+Deprecated Feature: Support for Python version 3.8 has been deprecated. Please update to Python 3.9 or above
+WARNING: [youtube] YouTube said: ERROR - Precondition check failed.
+WARNING: [youtube] fxo6KVNJeT4: Signature extraction failed: Some formats may be missing
+WARNING: Only images are available for download. use --list-formats to see them
+ERROR: [youtube] fxo6KVNJeT4: Requested format is not available.";
+        let py38_hint = explain_yt_dlp_error(py38_err);
+        assert!(py38_hint.contains("Python 3.11.9"));
+        assert!(!py38_hint.contains("Best Single-File MP4"));
     }
 }

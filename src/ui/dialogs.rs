@@ -748,7 +748,7 @@ pub fn draw_about_dialog(ctx: &egui::Context, open: &mut bool, os_info: OsVersio
         .resizable(false)
         .default_size(Vec2::new(420.0, 230.0))
         .show(ctx, |ui| {
-            ui.heading("Win81DM v0.3.0");
+            ui.heading("Win81DM v0.3.1");
             ui.label("A fast, multi-threaded Internet Download Manager built in Rust exclusively for Windows 8.1.");
             ui.separator();
             ui.label(format!("Verified OS: {}", os_info.friendly_name()));
@@ -974,9 +974,9 @@ pub fn draw_media_grabber_dialog(
                 let is_err = dlg.status_text.contains("DRM") || dlg.status_text.starts_with("Error");
                 let col = if is_err { pal.danger } else { pal.accent };
                 ui.label(egui::RichText::new(&dlg.status_text).color(col));
-                if is_err && (dlg.status_text.contains("yt-dlp") || dlg.status_text.contains("pip install")) {
-                    if ui.small_button("Copy Setup Command (pip install -U \"yt-dlp[default]\")").clicked() {
-                        crate::win32::write_clipboard_text("python -m pip install -U \"yt-dlp[default]\"");
+                if is_err && (dlg.status_text.contains("yt-dlp") || dlg.status_text.contains("pip install") || dlg.status_text.contains("Python 3.")) {
+                    if ui.small_button("Copy Setup Command: py -3.11 -m pip install -U \"yt-dlp[default]\"").clicked() {
+                        crate::win32::write_clipboard_text("py -3.11 -m pip install -U \"yt-dlp[default]\"");
                     }
                 }
             }

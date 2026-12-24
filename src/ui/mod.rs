@@ -1333,9 +1333,13 @@ impl eframe::App for Win81DmApp {
                     self.chrome_status_msg = "Unregistered from Chrome.".to_string();
                 }
                 SettingsAction::DetectMediaTools => {
-                    let yt = media::detect_yt_dlp(&self.state.config.yt_dlp_path)
-                        .map(|c| c.describe())
-                        .unwrap_or_else(|| "NOT FOUND".to_string());
+                    let yt = match media::detect_yt_dlp(&self.state.config.yt_dlp_path) {
+                        Some(c) => {
+                            let ver = media::yt_dlp_version(&c).unwrap_or_else(|| "?".to_string());
+                            format!("{} (v{})", c.describe(), ver)
+                        }
+                        None => "NOT FOUND".to_string(),
+                    };
                     let ff = media::detect_ffmpeg(&self.state.config.ffmpeg_path)
                         .map(|p| p.to_string_lossy().into_owned())
                         .unwrap_or_else(|| "not found (single-file MP4 mode)".to_string());
