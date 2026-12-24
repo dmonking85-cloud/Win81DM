@@ -273,8 +273,9 @@ pub fn read_clipboard_text() -> Option<String> {
 
 /// Copies Unicode text to the Windows clipboard using native Win32 APIs.
 pub fn write_clipboard_text(text: &str) -> bool {
+    use windows_sys::Win32::Foundation::GlobalFree;
     use windows_sys::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
-    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalFree, GMEM_MOVEABLE};
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GMEM_MOVEABLE};
 
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let byte_len = wide.len() * std::mem::size_of::<u16>();
