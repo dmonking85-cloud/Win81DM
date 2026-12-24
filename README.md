@@ -49,7 +49,7 @@ Because recent standalone `yt-dlp.exe` builds require Windows 10+, the recommend
 python -m pip install -U "yt-dlp[default]"
 ```
 
-`Win81DM` auto-detects `yt-dlp.exe` (in its folder or `PATH`), `python -m yt_dlp`, and optional `ffmpeg.exe`. You can also set custom paths in **Options**.
+`Win81DM` auto-detects `yt-dlp.exe` (in its folder, Python `Scripts\`, or `PATH`), `python -m yt_dlp`, `py -3.11` / `py -3.12`, optional `ffmpeg.exe`, and optional `deno.exe` / `node.exe` JS runtime (used by modern `yt-dlp` for higher-resolution YouTube formats). Without `ffmpeg.exe`, `Win81DM` automatically falls back to single-file MP4 (`best[ext=mp4]/best`). You can also set custom paths in **Options**.
 
 ## Building & Downloading
 

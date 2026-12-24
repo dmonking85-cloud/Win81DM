@@ -305,23 +305,63 @@ impl Win81DmApp {
                         .filter(|s| !s.trim().is_empty())
                         .map(|s| sanitize_filename(&s))
                         .unwrap_or_else(|| infer_filename_from_url(&url));
-                    let cat = Category::from_filename(&fname);
-                    let dir = self.state.config.save_dir_for_category(cat);
-                    let mut item = DownloadItem::new(
-                        url,
-                        fname.clone(),
-                        dir,
-                        self.state.main_queue_id(),
-                        self.state.config.default_connections,
-                    );
-                    item.referer = referer;
-                    item.user_agent = user_agent;
-                    let should_start = start_now.unwrap_or(self.state.config.browser_auto_start);
-                    self.add_item_and_optionally_start(item, should_start);
-                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                    win32::show_balloon("Captured from Chrome", &fname);
-                    self.notify(format!("Captured from Chrome: {}", fname));
+
+                    if self.state.config.confirm_before_download {
+                        // Show IDM-style "Download File Info" confirmation menu and auto-probe headers!
+                        let mut dlg = AddUrlDialog::new_with_source(
+                            &self.state.config,
+                            self.state.main_queue_id(),
+                            url.clone(),
+                            fname.clone(),
+                            referer.unwrap_or_default(),
+                            user_agent,
+                            None,
+                            "Download File Info",
+                            "Captured from Chrome Browser — confirm before downloading",
+                        );
+                        dlg.probing = true;
+                        dlg.probe_status = "Checking file size & resume support...".to_string();
+                        let eng = self.engine.clone();
+                        let tx = self.probe_tx.clone();
+                        let r_c = dlg.referer.clone();
+                        let ua_c = dlg.user_agent.clone();
+                        let u_c = url.clone();
+                        tokio::spawn(async move {
+                            let res = eng
+                                .probe_url(
+                                    &u_c,
+                                    if r_c.is_empty() { None } else { Some(r_c.as_str()) },
+                                    None,
+                                    if ua_c.is_empty() { None } else { Some(ua_c.as_str()) },
+                                )
+                                .await;
+                            let _ = tx.send(res);
+                        });
+                        self.add_dialog = Some(dlg);
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(ViewportCommand::Focus);
+                        win32::show_balloon("Confirm Download", &fname);
+                        self.notify(format!("Confirm download: {}", fname));
+                    } else {
+                        let cat = Category::from_filename(&fname);
+                        let dir = self.state.config.save_dir_for_category(cat);
+                        let mut item = DownloadItem::new(
+                            url,
+                            fname.clone(),
+                            dir,
+                            self.state.main_queue_id(),
+                            self.state.config.default_connections,
+                        );
+                        item.referer = referer;
+                        item.user_agent = user_agent;
+                        let should_start = start_now.unwrap_or(self.state.config.browser_auto_start);
+                        self.add_item_and_optionally_start(item, should_start);
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                        win32::show_balloon("Captured from Chrome", &fname);
+                        self.notify(format!("Captured from Chrome: {}", fname));
+                    }
                 }
                 BrowserRequest::GrabMedia { url, title, referer } => {
                     let dir = self.state.config.save_dir_for_category(Category::Video);
@@ -358,6 +398,7 @@ impl Win81DmApp {
         }
 
         let mut done = false;
+        let mut completed_media: Option<(String, PathBuf)> = None;
         if let Some(rx) = self.media_events_rx.as_mut() {
             while let Ok(ev) = rx.try_recv() {
                 if let Some(dlg) = self.media_dialog.as_mut() {
@@ -384,6 +425,9 @@ impl Win81DmApp {
                             dlg.progress_pct = 100.0;
                             dlg.status_text = "Download complete!".to_string();
                             dlg.last_output_path = output_path.clone();
+                            if let Some(ref p) = output_path {
+                                completed_media = Some((dlg.url.clone(), p.clone()));
+                            }
                             win32::show_balloon("Media Download Complete", "Saved successfully.");
                             done = true;
                         }
@@ -395,6 +439,30 @@ impl Win81DmApp {
                     }
                 }
             }
+        }
+        if let Some((url, path)) = completed_media {
+            let fname = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("video.mp4")
+                .to_string();
+            let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+            let size = std::fs::metadata(&path).ok().map(|m| m.len());
+            let mut item = DownloadItem::new(
+                url,
+                fname.clone(),
+                dir,
+                self.state.main_queue_id(),
+                1,
+            );
+            item.category = Category::Video;
+            item.status = DownloadStatus::Completed;
+            item.total_size = size;
+            item.downloaded = size.unwrap_or(0);
+            item.completed_at = Some(Utc::now());
+            self.state.downloads.insert(0, item);
+            self.dirty_save = true;
+            self.notify(format!("Saved video: {}", fname));
         }
         if done {
             self.media_events_rx = None;
@@ -516,6 +584,33 @@ impl Win81DmApp {
         self.add_dialog = Some(AddUrlDialog::new(&self.state.config, qid, prefill));
     }
 
+    fn open_confirm_dialog_with_probe(&mut self, url: String, source_label: &str) {
+        let qid = match self.filter {
+            SidebarFilter::Queue(q) => q,
+            _ => self.state.main_queue_id(),
+        };
+        let mut dlg = AddUrlDialog::new_with_source(
+            &self.state.config,
+            qid,
+            url.clone(),
+            String::new(),
+            String::new(),
+            None,
+            None,
+            "Download File Info",
+            source_label,
+        );
+        dlg.probing = true;
+        dlg.probe_status = "Checking file size & resume support...".to_string();
+        let eng = self.engine.clone();
+        let tx = self.probe_tx.clone();
+        tokio::spawn(async move {
+            let res = eng.probe_url(&url, None, None, None).await;
+            let _ = tx.send(res);
+        });
+        self.add_dialog = Some(dlg);
+    }
+
     fn start_download_by_id(&mut self, id: Uuid) {
         if self.engine.is_active(id) {
             return;
@@ -634,6 +729,55 @@ impl Win81DmApp {
 }
 
 impl eframe::App for Win81DmApp {
+    /// Ensures Ctrl+V and Shift+Insert always paste reliably on Windows 8.1
+    /// via native Win32 clipboard APIs even if `arboard`/`egui-winit` misses an event.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let mut saw_paste_event = false;
+        let mut saw_paste_shortcut = false;
+        for ev in &raw_input.events {
+            match ev {
+                egui::Event::Paste(s) if !s.is_empty() => saw_paste_event = true,
+                egui::Event::Key {
+                    key: egui::Key::V,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.ctrl || modifiers.command => saw_paste_shortcut = true,
+                egui::Event::Key {
+                    key: egui::Key::Insert,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.shift => saw_paste_shortcut = true,
+                _ => {}
+            }
+        }
+
+        if saw_paste_shortcut && !saw_paste_event {
+            if let Some(text) = win32::read_clipboard_text() {
+                let text = text.trim_end_matches('\0').to_string();
+                if !text.is_empty() {
+                    if ctx.wants_keyboard_input() {
+                        raw_input.events.push(egui::Event::Paste(text));
+                    } else if win81dm_core::model::is_http_url(text.trim()) {
+                        // Pressing Ctrl+V on the main window opens IDM-style confirmation dialog!
+                        let url = text.trim().to_string();
+                        self.open_confirm_dialog_with_probe(url, "Pasted URL — confirm before downloading");
+                    }
+                }
+            }
+        } else if saw_paste_shortcut && saw_paste_event && !ctx.wants_keyboard_input() {
+            if let Some(text) = win32::read_clipboard_text() {
+                if win81dm_core::model::is_http_url(text.trim()) {
+                    self.open_confirm_dialog_with_probe(
+                        text.trim().to_string(),
+                        "Pasted URL — confirm before downloading",
+                    );
+                }
+            }
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Intercept window close button if close-to-tray is active
         if ctx.input(|i| i.viewport().close_requested()) {
@@ -1058,7 +1202,7 @@ impl eframe::App for Win81DmApp {
         let mut add_probe = None;
         let mut close_add = false;
         if let Some(dlg) = self.add_dialog.as_mut() {
-            match draw_add_url_dialog(ctx, dlg, &self.state.queues, &self.state.config, &pal) {
+            match draw_add_url_dialog(ctx, dlg, &self.state.queues, &mut self.state.config, &pal) {
                 AddUrlResult::None => {}
                 AddUrlResult::ProbeRequested => {
                     dlg.probing = true;
@@ -1194,8 +1338,11 @@ impl eframe::App for Win81DmApp {
                         .unwrap_or_else(|| "NOT FOUND".to_string());
                     let ff = media::detect_ffmpeg(&self.state.config.ffmpeg_path)
                         .map(|p| p.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "not found (optional)".to_string());
-                    self.media_tools_status = format!("yt-dlp: {} | ffmpeg: {}", yt, ff);
+                        .unwrap_or_else(|| "not found (single-file MP4 mode)".to_string());
+                    let js = media::detect_js_runtime()
+                        .map(|(k, p)| format!("{} ({})", k, p))
+                        .unwrap_or_else(|| "not found (optional for some YouTube formats)".to_string());
+                    self.media_tools_status = format!("yt-dlp: {} | ffmpeg: {} | JS: {}", yt, ff, js);
                 }
             }
         }
@@ -1345,21 +1492,31 @@ impl eframe::App for Win81DmApp {
             match draw_clipboard_prompt(ctx, &url) {
                 ClipboardPromptAction::None => {}
                 ClipboardPromptAction::DownloadNow => {
-                    let fname = infer_filename_from_url(&url);
-                    let cat = Category::from_filename(&fname);
-                    let dir = self.state.config.save_dir_for_category(cat);
-                    let item = DownloadItem::new(
-                        url,
-                        fname,
-                        dir,
-                        self.state.main_queue_id(),
-                        self.state.config.default_connections,
-                    );
-                    self.add_item_and_optionally_start(item, true);
+                    if self.state.config.confirm_before_download {
+                        self.open_confirm_dialog_with_probe(
+                            url,
+                            "Detected in Clipboard — confirm before downloading",
+                        );
+                    } else {
+                        let fname = infer_filename_from_url(&url);
+                        let cat = Category::from_filename(&fname);
+                        let dir = self.state.config.save_dir_for_category(cat);
+                        let item = DownloadItem::new(
+                            url,
+                            fname,
+                            dir,
+                            self.state.main_queue_id(),
+                            self.state.config.default_connections,
+                        );
+                        self.add_item_and_optionally_start(item, true);
+                    }
                     self.pending_clip_url = None;
                 }
                 ClipboardPromptAction::OpenAddDialog => {
-                    self.open_add_dialog(url);
+                    self.open_confirm_dialog_with_probe(
+                        url,
+                        "Detected in Clipboard — confirm before downloading",
+                    );
                     self.pending_clip_url = None;
                 }
                 ClipboardPromptAction::Ignore => {

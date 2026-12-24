@@ -10,6 +10,8 @@ use win81dm_core::scheduler::{PostQueueAction, QueueDef};
 
 pub struct AddUrlDialog {
     pub open: bool,
+    pub dialog_title: String,
+    pub source_label: String,
     pub url: String,
     pub file_name: String,
     pub save_dir: String,
@@ -22,14 +24,31 @@ pub struct AddUrlDialog {
     pub cookie: String,
     pub user_agent: String,
     pub show_advanced: bool,
-    pub start_now: bool,
     pub probe_status: String,
     pub probing: bool,
+    pub remember_confirm: bool,
 }
 
 impl AddUrlDialog {
     pub fn new(cfg: &AppConfig, queue_id: Uuid, prefill_url: String) -> Self {
-        let inferred = if prefill_url.trim().is_empty() {
+        Self::new_with_source(cfg, queue_id, prefill_url, String::new(), String::new(), None, None, "Download File Info", "New Download")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_source(
+        cfg: &AppConfig,
+        queue_id: Uuid,
+        prefill_url: String,
+        file_name_override: String,
+        referer: String,
+        user_agent: Option<String>,
+        description: Option<String>,
+        dialog_title: &str,
+        source_label: &str,
+    ) -> Self {
+        let inferred = if !file_name_override.trim().is_empty() {
+            file_name_override.trim().to_string()
+        } else if prefill_url.trim().is_empty() {
             String::new()
         } else {
             infer_filename_from_url(&prefill_url)
@@ -38,6 +57,8 @@ impl AddUrlDialog {
         let dir = cfg.save_dir_for_category(cat).to_string_lossy().into_owned();
         Self {
             open: true,
+            dialog_title: dialog_title.to_string(),
+            source_label: source_label.to_string(),
             url: prefill_url,
             file_name: inferred,
             save_dir: dir,
@@ -45,14 +66,14 @@ impl AddUrlDialog {
             queue_id,
             connections: cfg.default_connections,
             speed_limit_kbps: "0".to_string(),
-            description: String::new(),
-            referer: String::new(),
+            description: description.unwrap_or_default(),
+            referer,
             cookie: String::new(),
-            user_agent: String::new(),
+            user_agent: user_agent.unwrap_or_default(),
             show_advanced: false,
-            start_now: cfg.auto_start_downloads,
             probe_status: String::new(),
             probing: false,
+            remember_confirm: cfg.confirm_before_download,
         }
     }
 }
@@ -81,17 +102,24 @@ pub fn draw_add_url_dialog(
     ctx: &egui::Context,
     dlg: &mut AddUrlDialog,
     queues: &[QueueDef],
-    cfg: &AppConfig,
+    cfg: &mut AppConfig,
     pal: &Palette,
 ) -> AddUrlResult {
     let mut res = AddUrlResult::None;
     let mut open = dlg.open;
 
-    Window::new("Add New Download")
+    Window::new(&dlg.dialog_title)
+        .id(egui::Id::new("download_file_info_dialog"))
         .open(&mut open)
+        .collapsible(false)
         .resizable(true)
-        .default_size(Vec2::new(560.0, 340.0))
+        .default_size(Vec2::new(600.0, 360.0))
         .show(ctx, |ui| {
+            if !dlg.source_label.is_empty() {
+                ui.colored_label(pal.accent, egui::RichText::new(&dlg.source_label).small().strong());
+                ui.add_space(2.0);
+            }
+
             egui::Grid::new("add_url_grid")
                 .num_columns(2)
                 .spacing([12.0, 8.0])
@@ -100,9 +128,27 @@ pub fn draw_add_url_dialog(
                     ui.horizontal(|ui| {
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut dlg.url)
-                                .desired_width(350.0)
+                                .desired_width(310.0)
                                 .hint_text("https://example.com/file.zip"),
                         );
+                        if ui.button("Paste").clicked() {
+                            if let Some(clip) = crate::win32::read_clipboard_text() {
+                                let t = clip.trim().to_string();
+                                if !t.is_empty() {
+                                    dlg.url = t;
+                                    let guessed = infer_filename_from_url(&dlg.url);
+                                    if guessed != "download.bin" {
+                                        dlg.file_name = guessed;
+                                        dlg.category = Category::from_filename(&dlg.file_name);
+                                        dlg.save_dir = cfg
+                                            .save_dir_for_category(dlg.category)
+                                            .to_string_lossy()
+                                            .into_owned();
+                                    }
+                                    res = AddUrlResult::ProbeRequested;
+                                }
+                            }
+                        }
                         if resp.changed() {
                             let guessed = infer_filename_from_url(&dlg.url);
                             if guessed != "download.bin" {
@@ -121,13 +167,18 @@ pub fn draw_add_url_dialog(
                     ui.end_row();
 
                     if !dlg.probe_status.is_empty() {
-                        ui.label("");
-                        ui.colored_label(pal.accent, &dlg.probe_status);
+                        ui.label("File Info:");
+                        let col = if dlg.probe_status.starts_with("Probe failed") {
+                            pal.warning
+                        } else {
+                            pal.success
+                        };
+                        ui.colored_label(col, &dlg.probe_status);
                         ui.end_row();
                     }
 
                     ui.strong("File Name:");
-                    ui.add(egui::TextEdit::singleline(&mut dlg.file_name).desired_width(410.0));
+                    ui.add(egui::TextEdit::singleline(&mut dlg.file_name).desired_width(430.0));
                     ui.end_row();
 
                     ui.strong("Category:");
@@ -145,9 +196,9 @@ pub fn draw_add_url_dialog(
                         });
                     ui.end_row();
 
-                    ui.strong("Save To:");
+                    ui.strong("Save As:");
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut dlg.save_dir).desired_width(340.0));
+                        ui.add(egui::TextEdit::singleline(&mut dlg.save_dir).desired_width(350.0));
                         if ui.button("Browse...").clicked() {
                             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                                 dlg.save_dir = folder.to_string_lossy().into_owned();
@@ -180,7 +231,7 @@ pub fn draw_add_url_dialog(
                     ui.end_row();
 
                     ui.strong("Description:");
-                    ui.add(egui::TextEdit::singleline(&mut dlg.description).desired_width(410.0));
+                    ui.add(egui::TextEdit::singleline(&mut dlg.description).desired_width(430.0));
                     ui.end_row();
                 });
 
@@ -192,46 +243,40 @@ pub fn draw_add_url_dialog(
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
                         ui.label("Referer:");
-                        ui.add(egui::TextEdit::singleline(&mut dlg.referer).desired_width(400.0));
+                        ui.add(egui::TextEdit::singleline(&mut dlg.referer).desired_width(420.0));
                         ui.end_row();
                         ui.label("Cookie:");
-                        ui.add(egui::TextEdit::singleline(&mut dlg.cookie).desired_width(400.0));
+                        ui.add(egui::TextEdit::singleline(&mut dlg.cookie).desired_width(420.0));
                         ui.end_row();
                         ui.label("User-Agent:");
-                        ui.add(egui::TextEdit::singleline(&mut dlg.user_agent).desired_width(400.0));
+                        ui.add(egui::TextEdit::singleline(&mut dlg.user_agent).desired_width(420.0));
                         ui.end_row();
                     });
             }
 
+            ui.checkbox(
+                &mut dlg.remember_confirm,
+                "Always show this confirmation dialog before downloading",
+            );
+            cfg.confirm_before_download = dlg.remember_confirm;
+
             ui.separator();
+            // Classic IDM 3-button confirmation bar: Start Download | Download Later | Cancel
+            let valid = !dlg.url.trim().is_empty();
             ui.horizontal(|ui| {
-                ui.checkbox(&mut dlg.start_now, "Start download immediately");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Cancel").clicked() {
                         res = AddUrlResult::Cancel;
                     }
-                    let valid = !dlg.url.trim().is_empty();
-                    if ui.add_enabled(valid, egui::Button::new("Add Download")).clicked() {
-                        let fname = if dlg.file_name.trim().is_empty() {
-                            infer_filename_from_url(&dlg.url)
-                        } else {
-                            dlg.file_name.trim().to_string()
-                        };
-                        let kbps = dlg.speed_limit_kbps.trim().parse::<u64>().unwrap_or(0);
-                        res = AddUrlResult::Submit {
-                            url: dlg.url.trim().to_string(),
-                            file_name: fname,
-                            save_dir: PathBuf::from(dlg.save_dir.trim()),
-                            category: dlg.category,
-                            queue_id: dlg.queue_id,
-                            connections: dlg.connections,
-                            speed_limit_bps: kbps.saturating_mul(1024),
-                            description: dlg.description.trim().to_string(),
-                            referer: opt_non_empty(&dlg.referer),
-                            cookie: opt_non_empty(&dlg.cookie),
-                            user_agent: opt_non_empty(&dlg.user_agent),
-                            start_now: dlg.start_now,
-                        };
+                    if ui.add_enabled(valid, egui::Button::new("Download Later")).clicked() {
+                        res = build_submit_result(dlg, false);
+                    }
+                    let start_btn = egui::Button::new(
+                        egui::RichText::new("  Start Download  ").strong().color(egui::Color32::WHITE),
+                    )
+                    .fill(pal.accent);
+                    if ui.add_enabled(valid, start_btn).clicked() {
+                        res = build_submit_result(dlg, true);
                     }
                 });
             });
@@ -242,6 +287,29 @@ pub fn draw_add_url_dialog(
         return AddUrlResult::Cancel;
     }
     res
+}
+
+fn build_submit_result(dlg: &AddUrlDialog, start_now: bool) -> AddUrlResult {
+    let fname = if dlg.file_name.trim().is_empty() {
+        infer_filename_from_url(&dlg.url)
+    } else {
+        dlg.file_name.trim().to_string()
+    };
+    let kbps = dlg.speed_limit_kbps.trim().parse::<u64>().unwrap_or(0);
+    AddUrlResult::Submit {
+        url: dlg.url.trim().to_string(),
+        file_name: fname,
+        save_dir: PathBuf::from(dlg.save_dir.trim()),
+        category: dlg.category,
+        queue_id: dlg.queue_id,
+        connections: dlg.connections,
+        speed_limit_bps: kbps.saturating_mul(1024),
+        description: dlg.description.trim().to_string(),
+        referer: opt_non_empty(&dlg.referer),
+        cookie: opt_non_empty(&dlg.cookie),
+        user_agent: opt_non_empty(&dlg.user_agent),
+        start_now,
+    }
 }
 
 fn opt_non_empty(s: &str) -> Option<String> {
@@ -271,6 +339,17 @@ pub fn draw_import_dialog(
         .show(ctx, |ui| {
             ui.label("Paste HTTP/HTTPS URLs (one per line) or load an IDM .ef2 export file:");
             ui.horizontal(|ui| {
+                if ui.button("Paste from Clipboard").clicked() {
+                    if let Some(clip) = crate::win32::read_clipboard_text() {
+                        if !dlg.text.is_empty() && !dlg.text.ends_with('\n') {
+                            dlg.text.push('\n');
+                        }
+                        dlg.text.push_str(clip.trim());
+                        dlg.info = "Pasted from Windows clipboard.".to_string();
+                    } else {
+                        dlg.info = "Clipboard is empty or busy.".to_string();
+                    }
+                }
                 if ui.button("Open .ef2 / .txt File...").clicked() {
                     if let Some(path) = rfd::FileDialog::new()
                         .add_filter("Download Lists", &["ef2", "txt"])
@@ -400,6 +479,7 @@ pub fn draw_settings_dialog(
                     });
 
                 ui.checkbox(&mut cfg.categorize_into_subfolders, "Save downloads into category subfolders (Compressed, Video, etc.)");
+                ui.checkbox(&mut cfg.confirm_before_download, "Show IDM-style confirmation dialog (Download File Info) before downloading");
                 ui.checkbox(&mut cfg.auto_start_downloads, "Start new downloads immediately by default");
                 ui.checkbox(&mut cfg.show_progress_window, "Open progress window automatically when starting a download");
                 ui.checkbox(&mut cfg.minimize_to_tray, "Minimize to system tray");
@@ -444,11 +524,18 @@ pub fn draw_settings_dialog(
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
                         ui.label("Chrome Extension ID:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut cfg.chrome_extension_id)
-                                .desired_width(320.0)
-                                .hint_text("32-letter ID from chrome://extensions"),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut cfg.chrome_extension_id)
+                                    .desired_width(270.0)
+                                    .hint_text("32-letter ID from chrome://extensions"),
+                            );
+                            if ui.button("Paste").clicked() {
+                                if let Some(clip) = crate::win32::read_clipboard_text() {
+                                    cfg.chrome_extension_id = clip.trim().to_string();
+                                }
+                            }
+                        });
                         ui.end_row();
                     });
                 ui.checkbox(&mut cfg.browser_auto_start, "Auto-start downloads captured from Chrome");
@@ -661,7 +748,7 @@ pub fn draw_about_dialog(ctx: &egui::Context, open: &mut bool, os_info: OsVersio
         .resizable(false)
         .default_size(Vec2::new(420.0, 230.0))
         .show(ctx, |ui| {
-            ui.heading("Win81DM v0.2.0");
+            ui.heading("Win81DM v0.3.0");
             ui.label("A fast, multi-threaded Internet Download Manager built in Rust exclusively for Windows 8.1.");
             ui.separator();
             ui.label(format!("Verified OS: {}", os_info.friendly_name()));
@@ -789,9 +876,17 @@ pub fn draw_media_grabber_dialog(
                     ui.horizontal(|ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut dlg.url)
-                                .desired_width(360.0)
+                                .desired_width(310.0)
                                 .hint_text("https://www.youtube.com/watch?v=..."),
                         );
+                        if ui.button("Paste").clicked() {
+                            if let Some(clip) = crate::win32::read_clipboard_text() {
+                                let t = clip.trim().to_string();
+                                if !t.is_empty() {
+                                    dlg.url = t;
+                                }
+                            }
+                        }
                         let can_fetch = !dlg.probing && !dlg.downloading && !dlg.url.trim().is_empty();
                         if ui.add_enabled(can_fetch, egui::Button::new("Fetch Formats")).clicked() {
                             act = MediaGrabberAction::FetchFormats;
@@ -876,12 +971,14 @@ pub fn draw_media_grabber_dialog(
 
             if !dlg.status_text.is_empty() {
                 ui.add_space(4.0);
-                let col = if dlg.status_text.contains("DRM") || dlg.status_text.starts_with("Error") {
-                    pal.danger
-                } else {
-                    pal.accent
-                };
-                ui.colored_label(col, &dlg.status_text);
+                let is_err = dlg.status_text.contains("DRM") || dlg.status_text.starts_with("Error");
+                let col = if is_err { pal.danger } else { pal.accent };
+                ui.label(egui::RichText::new(&dlg.status_text).color(col));
+                if is_err && (dlg.status_text.contains("yt-dlp") || dlg.status_text.contains("pip install")) {
+                    if ui.small_button("Copy Setup Command (pip install -U \"yt-dlp[default]\")").clicked() {
+                        crate::win32::write_clipboard_text("python -m pip install -U \"yt-dlp[default]\"");
+                    }
+                }
             }
 
             if dlg.downloading || dlg.progress_pct > 0.0 {

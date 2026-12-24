@@ -231,10 +231,19 @@ pub fn clipboard_sequence() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
-/// Reads plain Unicode text from the Windows clipboard if present.
+/// Reads plain Unicode text from the Windows clipboard with brief retry
+/// in case Chrome or another process briefly holds the clipboard lock.
 pub fn read_clipboard_text() -> Option<String> {
     unsafe {
-        if OpenClipboard(0) == 0 {
+        let mut opened = false;
+        for _ in 0..6 {
+            if OpenClipboard(0) != 0 {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+        if !opened {
             return None;
         }
         let handle = GetClipboardData(CF_UNICODETEXT);
@@ -243,8 +252,8 @@ pub fn read_clipboard_text() -> Option<String> {
             let ptr = GlobalLock(hglobal) as *const u16;
             if !ptr.is_null() {
                 let mut len = 0usize;
-                // Cap read to 8192 UTF-16 code units for safety
-                while len < 8192 && *ptr.add(len) != 0 {
+                // Support long signed CDN / media URLs (up to 64 Ki UTF-16 code units)
+                while len < 65_536 && *ptr.add(len) != 0 {
                     len += 1;
                 }
                 let slice = std::slice::from_raw_parts(ptr, len);
@@ -259,6 +268,49 @@ pub fn read_clipboard_text() -> Option<String> {
         };
         CloseClipboard();
         result
+    }
+}
+
+/// Copies Unicode text to the Windows clipboard using native Win32 APIs.
+pub fn write_clipboard_text(text: &str) -> bool {
+    use windows_sys::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalFree, GMEM_MOVEABLE};
+
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let byte_len = wide.len() * std::mem::size_of::<u16>();
+
+    unsafe {
+        let mut opened = false;
+        for _ in 0..6 {
+            if OpenClipboard(0) != 0 {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+        if !opened {
+            return false;
+        }
+        EmptyClipboard();
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+        if hmem.is_null() {
+            CloseClipboard();
+            return false;
+        }
+        let ptr = GlobalLock(hmem) as *mut u16;
+        if ptr.is_null() {
+            GlobalFree(hmem);
+            CloseClipboard();
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+        GlobalUnlock(hmem);
+        let ok = SetClipboardData(CF_UNICODETEXT, hmem as isize) != 0;
+        if !ok {
+            GlobalFree(hmem);
+        }
+        CloseClipboard();
+        ok
     }
 }
 

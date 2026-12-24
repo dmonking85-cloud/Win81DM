@@ -50,6 +50,8 @@ pub struct AppConfig {
     pub chrome_extension_id: String,
     #[serde(default = "default_true")]
     pub browser_auto_start: bool,
+    #[serde(default = "default_true")]
+    pub confirm_before_download: bool,
     #[serde(default)]
     pub yt_dlp_path: String,
     #[serde(default)]
@@ -86,6 +88,7 @@ impl Default for AppConfig {
             theme: ThemeMode::Dark,
             chrome_extension_id: String::new(),
             browser_auto_start: true,
+            confirm_before_download: true,
             yt_dlp_path: String::new(),
             ffmpeg_path: String::new(),
         }

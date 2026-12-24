@@ -97,27 +97,171 @@ pub fn detect_yt_dlp(custom_path: &str) -> Option<YtDlpCommand> {
         });
     }
 
-    // Recommended on Windows 8.1: Python 3.11/3.12 + `pip install yt-dlp`
-    for py in ["python", "py"] {
-        let args = if py == "py" {
-            vec!["-3.11", "-m", "yt_dlp", "--version"]
-        } else {
-            vec!["-m", "yt_dlp", "--version"]
-        };
-        if command_exists(py, &args) {
-            let prefix = if py == "py" {
-                vec!["-3.11".to_string(), "-m".to_string(), "yt_dlp".to_string()]
-            } else {
-                vec!["-m".to_string(), "yt_dlp".to_string()]
-            };
+    // Check common Windows Python user-script installs for yt-dlp.exe
+    let mut script_candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        for ver in ["Python312", "Python311", "Python310"] {
+            script_candidates.push(
+                PathBuf::from(&local_app)
+                    .join("Programs")
+                    .join("Python")
+                    .join(ver)
+                    .join("Scripts")
+                    .join("yt-dlp.exe"),
+            );
+        }
+    }
+    if let Ok(app_data) = std::env::var("APPDATA") {
+        for ver in ["Python312", "Python311", "Python310"] {
+            script_candidates.push(
+                PathBuf::from(&app_data)
+                    .join("Python")
+                    .join(ver)
+                    .join("Scripts")
+                    .join("yt-dlp.exe"),
+            );
+        }
+    }
+    for cand in script_candidates {
+        if cand.exists() {
             return Some(YtDlpCommand {
-                program: py.to_string(),
-                prefix_args: prefix,
+                program: cand.to_string_lossy().into_owned(),
+                prefix_args: Vec::new(),
             });
         }
     }
 
+    // Recommended on Windows 8.1: Python 3.11 / 3.12 + `pip install yt-dlp`
+    let py_probes: &[(&str, &[&str])] = &[
+        ("python", &["-m", "yt_dlp"]),
+        ("py", &["-3.12", "-m", "yt_dlp"]),
+        ("py", &["-3.11", "-m", "yt_dlp"]),
+        ("py", &["-3", "-m", "yt_dlp"]),
+        ("py", &["-m", "yt_dlp"]),
+    ];
+    for (prog, prefix) in py_probes {
+        let mut check_args: Vec<&str> = prefix.to_vec();
+        check_args.push("--version");
+        if command_exists(prog, &check_args) {
+            return Some(YtDlpCommand {
+                program: (*prog).to_string(),
+                prefix_args: prefix.iter().map(|s| (*s).to_string()).collect(),
+            });
+        }
+    }
+
+    // Check explicit Windows Python directories even if not on PATH
+    let mut py_exes: Vec<PathBuf> = Vec::new();
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        for ver in ["Python312", "Python311", "Python310"] {
+            py_exes.push(
+                PathBuf::from(&local_app)
+                    .join("Programs")
+                    .join("Python")
+                    .join(ver)
+                    .join("python.exe"),
+            );
+        }
+    }
+    for ver in ["Python312", "Python311", "Python310"] {
+        py_exes.push(PathBuf::from(format!("C:\\{}\\python.exe", ver)));
+    }
+    for exe in py_exes {
+        if exe.exists() {
+            let exe_s = exe.to_string_lossy().into_owned();
+            if command_exists(&exe_s, &["-m", "yt_dlp", "--version"]) {
+                return Some(YtDlpCommand {
+                    program: exe_s,
+                    prefix_args: vec!["-m".to_string(), "yt_dlp".to_string()],
+                });
+            }
+        }
+    }
+
     None
+}
+
+/// Detects an external JS runtime (Deno or Node.js) required by modern yt-dlp for YouTube formats.
+pub fn detect_js_runtime() -> Option<(String, String)> {
+    // Check next to Win81DM.exe first
+    if let Ok(exe_dir) = std::env::current_exe().map(|p| p.parent().map(|d| d.to_path_buf())) {
+        if let Some(dir) = exe_dir {
+            let deno = dir.join("deno.exe");
+            if deno.exists() {
+                return Some(("deno".to_string(), deno.to_string_lossy().into_owned()));
+            }
+            let node = dir.join("node.exe");
+            if node.exists() {
+                return Some(("node".to_string(), node.to_string_lossy().into_owned()));
+            }
+        }
+    }
+    if command_exists("deno", &["--version"]) {
+        return Some(("deno".to_string(), "deno".to_string()));
+    }
+    if command_exists("node", &["--version"]) {
+        return Some(("node".to_string(), "node".to_string()));
+    }
+    None
+}
+
+/// Appends compatible JS runtime flags when Deno or Node.js is available.
+fn apply_js_runtime_args(cmd: &mut Command) {
+    if let Some((kind, path)) = detect_js_runtime() {
+        let spec = if path == kind {
+            kind
+        } else {
+            format!("{}:{}", kind, path)
+        };
+        cmd.args(["--js-runtimes", &spec, "--remote-components", "ejs:github"]);
+    }
+}
+
+/// Produces a friendly, actionable Windows 8.1 fix hint for common YouTube/yt-dlp errors.
+pub fn explain_yt_dlp_error(raw_err: &str) -> String {
+    if is_drm_error(raw_err) {
+        return DRM_REFUSAL_MESSAGE.to_string();
+    }
+    let lower = raw_err.to_ascii_lowercase();
+    if lower.contains("no supported javascript runtime")
+        || lower.contains("js runtime")
+        || lower.contains("ejs")
+    {
+        return format!(
+            "{}\n\nFix on Windows 8.1: Place `node.exe` or `deno.exe` next to Win81DM.exe (or add to PATH), then update yt-dlp (`python -m pip install -U \"yt-dlp[default]\"`).",
+            raw_err.trim()
+        );
+    }
+    if lower.contains("requested format is not available") || lower.contains("ffmpeg is not installed") || lower.contains("merging") {
+        return format!(
+            "{}\n\nFix: Choose \"Best Single-File MP4 (no ffmpeg required)\" in Quality, or place `ffmpeg.exe` in the same folder as Win81DM.exe.",
+            raw_err.trim()
+        );
+    }
+    if lower.contains("sign in to confirm") || lower.contains("not a bot") {
+        return format!(
+            "{}\n\nTip: YouTube requested verification for this video. Try updating yt-dlp (`python -m pip install -U \"yt-dlp[default]\"`) or trying a different network.",
+            raw_err.trim()
+        );
+    }
+    if lower.contains("unable to extract") || lower.contains("signature") || lower.contains("nsig") {
+        return format!(
+            "{}\n\nFix: Your yt-dlp version is likely outdated for YouTube. Run: python -m pip install -U \"yt-dlp[default]\"",
+            raw_err.trim()
+        );
+    }
+    raw_err.trim().to_string()
+}
+
+/// Adjusts the format selector automatically when ffmpeg is missing so single-file MP4 succeeds.
+pub fn effective_format_selector(requested: &str, has_ffmpeg: bool) -> String {
+    if !has_ffmpeg && requested == "bestvideo+bestaudio/best" {
+        "best[ext=mp4]/best".to_string()
+    } else if !has_ffmpeg && requested.contains('+') {
+        "best[ext=mp4]/best".to_string()
+    } else {
+        requested.to_string()
+    }
 }
 
 pub fn detect_ffmpeg(custom_path: &str) -> Option<PathBuf> {
@@ -187,8 +331,9 @@ pub async fn probe_media(yt_dlp: &YtDlpCommand, url: &str) -> Result<MediaInfo, 
             "--no-playlist",
             "--no-warnings",
             "--no-allow-unplayable-formats",
-            url,
-        ])
+        ]);
+    apply_js_runtime_args(&mut cmd);
+    cmd.arg(url)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
@@ -204,14 +349,13 @@ pub async fn probe_media(yt_dlp: &YtDlpCommand, url: &str) -> Result<MediaInfo, 
         .map_err(|e| format!("Failed to run yt-dlp ({}): {}", yt_dlp.describe(), e))?;
 
     if !output.status.success() {
-        let err_txt = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        if is_drm_error(&err_txt) {
-            return Err(DRM_REFUSAL_MESSAGE.to_string());
-        }
+        let stderr_txt = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout_txt = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let err_txt = if !stderr_txt.is_empty() { stderr_txt } else { stdout_txt };
         return Err(if err_txt.is_empty() {
             format!("yt-dlp exited with status {}", output.status)
         } else {
-            err_txt
+            explain_yt_dlp_error(&err_txt)
         });
     }
 
@@ -337,18 +481,37 @@ pub async fn download_media(
         return;
     }
 
+    let has_ffmpeg = ffmpeg_path.is_some();
+    if audio_only_mp3 && !has_ffmpeg {
+        let _ = events_tx.send(MediaEvent::Failed(
+            "MP3 extraction requires ffmpeg.exe. Uncheck 'Extract audio as MP3' or place ffmpeg.exe next to Win81DM.exe.".to_string(),
+        ));
+        return;
+    }
+
+    let chosen_fmt = effective_format_selector(&format_selector, has_ffmpeg);
+    if chosen_fmt != format_selector {
+        let _ = events_tx.send(MediaEvent::Log(
+            "Note: ffmpeg.exe not found — switching automatically to single-file MP4 (`best[ext=mp4]/best`).".to_string(),
+        ));
+    }
+
     let output_tmpl = output_dir.join("%(title)s [%(id)s].%(ext)s");
     let mut cmd = Command::new(&yt_dlp.program);
     cmd.args(&yt_dlp.prefix_args)
         .args([
             "--newline",
             "--no-playlist",
+            "--windows-filenames",
+            "--trim-filenames",
+            "120",
             "--no-allow-unplayable-formats",
             "-f",
-            &format_selector,
+            &chosen_fmt,
             "-o",
             &output_tmpl.to_string_lossy(),
         ]);
+    apply_js_runtime_args(&mut cmd);
 
     if let Some(ff) = ffmpeg_path {
         cmd.arg("--ffmpeg-location").arg(ff);
@@ -435,16 +598,12 @@ pub async fn download_media(
         }
         Ok(s) => {
             let err_txt = err_buf.lock().await.clone();
-            if is_drm_error(&err_txt) {
-                let _ = events_tx.send(MediaEvent::Failed(DRM_REFUSAL_MESSAGE.to_string()));
+            let msg = if err_txt.trim().is_empty() {
+                format!("yt-dlp exited with code {:?}", s.code())
             } else {
-                let msg = if err_txt.trim().is_empty() {
-                    format!("yt-dlp exited with code {:?}", s.code())
-                } else {
-                    err_txt.trim().to_string()
-                };
-                let _ = events_tx.send(MediaEvent::Failed(msg));
-            }
+                explain_yt_dlp_error(&err_txt)
+            };
+            let _ = events_tx.send(MediaEvent::Failed(msg));
         }
         Err(e) => {
             let _ = events_tx.send(MediaEvent::Failed(format!("Process wait error: {}", e)));
@@ -538,5 +697,19 @@ mod tests {
         assert_eq!(info.title, "Sample Video");
         assert_eq!(info.formats.len(), 2);
         assert_eq!(info.formats[0].format_id, "22");
+    }
+
+    #[test]
+    fn falls_back_without_ffmpeg_and_explains_js_error() {
+        assert_eq!(
+            effective_format_selector("bestvideo+bestaudio/best", false),
+            "best[ext=mp4]/best"
+        );
+        assert_eq!(
+            effective_format_selector("bestvideo+bestaudio/best", true),
+            "bestvideo+bestaudio/best"
+        );
+        let hint = explain_yt_dlp_error("WARNING: [youtube] No supported JavaScript runtime could be found");
+        assert!(hint.contains("deno.exe") || hint.contains("node.exe"));
     }
 }
